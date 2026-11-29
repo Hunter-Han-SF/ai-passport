@@ -80,6 +80,11 @@ run_static_checks() {
         -o "${test_dir}/test_ui_pixel_math"
     "${test_dir}/test_ui_pixel_math"
     "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain \
+        tests/test_tarantula_core.c main/tarantula_state.c \
+        main/tarantula_anim.c main/tarantula_input.c main/tarantula_wifi_list.c -lm \
+        -o "${test_dir}/test_tarantula_core"
+    "${test_dir}/test_tarantula_core"
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain \
         tests/test_demo_navigation.c main/demo_navigation.c \
         -o "${test_dir}/test_demo_navigation"
     "${test_dir}/test_demo_navigation"

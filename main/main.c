@@ -1,211 +1,343 @@
-// main/main.c —— FoloToy AI Passport BSP 驱动参考示例:初始化 + 菜单 + 按键分发。
-//
-// 按键语义(全局统一):
-//   上/下 短按   菜单中=移动选中项;演示页中=该页自定义
-//   确定  短按   菜单中=进入选中项;演示页中=该页自定义
-//   确定  长按   演示页中=返回菜单(由本文件统一拦截)
-#include "bsp_i2c.h"
-#include "bsp_display.h"
-#include "bsp_button.h"
+/* 《毛足蛛 · 丝绒小窝》(Tarantula Velvet Den) —— 主入口、按键守卫、息屏省电与任务调度 */
 #include "bsp_audio.h"
 #include "bsp_battery.h"
-#include "bsp_pins.h"      // 错误日志里要打印 BSP_LCD_* 引脚号
-#include "demo.h"
-#include "demo_navigation.h"
+#include "bsp_button.h"
+#include "bsp_display.h"
+#include "bsp_i2c.h"
+#include "bsp_pins.h"
 #include "key_guard.h"
-#include "ui_pixel.h"
-#include "lvgl.h"
+#include "tarantula_anim.h"
+#include "tarantula_input.h"
+#include "tarantula_net.h"
+#include "tarantula_sfx.h"
+#include "tarantula_state.h"
+#include "tarantula_storage.h"
+#include "tarantula_ui.h"
+
+#include "esp_heap_caps.h"
+#include "esp_lcd_panel_ops.h"
 #include "esp_log.h"
+#include "esp_random.h"
 #include "esp_sleep.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
+#include "lvgl.h"
+#include <time.h>
 
-static const char *TAG = "main";
+static const char *TAG = "tarantula_main";
 
-static const demo_entry_t DEMOS[] = {
-    { .name = "Display", .enter = demo_display_enter, .exit = demo_display_exit,
-      .key = demo_display_key },
-    { .name = "Button", .enter = demo_button_enter, .exit = demo_button_exit,
-      .key = demo_button_key },
-    { .name = "Audio", .enter = demo_audio_enter, .exit = demo_audio_exit,
-      .key = demo_audio_key, .start = demo_audio_start, .stop = demo_audio_stop },
-    { .name = "Battery", .enter = demo_battery_enter, .exit = demo_battery_exit,
-      .key = demo_battery_key },
-    { .name = "Wi-Fi", .enter = demo_wifi_enter, .exit = demo_wifi_exit,
-      .key = demo_wifi_key, .start = demo_wifi_start, .stop = demo_wifi_stop },
-    { .name = "BLE", .enter = demo_ble_enter, .exit = demo_ble_exit,
-      .key = demo_ble_key, .start = demo_ble_start, .stop = demo_ble_stop },
-    { .name = "Low Power", .enter = demo_low_power_enter, .exit = demo_low_power_exit,
-      .key = demo_low_power_key, .start = demo_low_power_start, .stop = demo_low_power_stop },
-};
-#define DEMO_COUNT (sizeof(DEMOS) / sizeof(DEMOS[0]))
-#define INPUT_QUEUE_DEPTH 8
+#define INPUT_QUEUE_DEPTH   12
+#define KEY_GUARD_MAX_US    (10LL * 1000 * 1000)
+#define ANIM_TICK_MS        33u
+#define SAVE_PERIOD_SEC     60u
+#define NET_SYNC_PERIOD_SEC (30u * 60u)
+#define DIM_DELAY_1MIN_MS   30000u
+#define DIM_DELAY_3MIN_MS   60000u
 
 typedef struct {
     bsp_btn_t btn;
     bsp_btn_ev_t event;
 } input_event_t;
 
-// 各外设初始化结果:失败的项在菜单里标 [FAIL] 且不允许进入。
-static bool s_ok[DEMO_COUNT];
+static tarantula_world_t s_world;
+static tarantula_ui_state_t s_ui;
+static spider_anim_ctx_t s_anim;
 
-static lv_obj_t *s_menu_scr;
-static lv_obj_t *s_cards[DEMO_COUNT];
-static lv_obj_t *s_rows[DEMO_COUNT];
-static lv_obj_t *s_mascot;
-static demo_navigation_t s_navigation;
 static QueueHandle_t s_input_queue;
-static TaskHandle_t s_input_task;
+static TaskHandle_t s_app_task;
 static volatile bool s_input_ready;
-
-static void menu_refresh(void) {
-    for (size_t i = 0; i < DEMO_COUNT; i++) {
-        lv_label_set_text_fmt(s_rows[i], "%s%s",
-                              DEMOS[i].name,
-                              s_ok[i] ? "" : "  [FAIL]");
-        ui_pixel_set_selected(s_cards[i], i == s_navigation.selected, s_ok[i]);
-        lv_obj_set_style_text_color(s_rows[i],
-            s_ok[i] ? lv_color_hex(UI_INK) : lv_color_hex(0x7A2020), 0);
-    }
-}
-
-static void menu_build(void) {
-    s_menu_scr = ui_pixel_screen_create("FoloToy");
-
-    for (size_t i = 0; i < DEMO_COUNT; i++) {
-        int x = 11 + (int)(i % 2) * 112;
-        int y = 52 + (int)(i / 2) * 47;
-        s_cards[i] = ui_pixel_panel_create(s_menu_scr, x, y, 102, 40, UI_PAPER);
-        s_rows[i] = lv_label_create(s_cards[i]);
-        lv_obj_set_style_text_font(s_rows[i], &lv_font_montserrat_14, 0);
-        lv_obj_set_style_text_align(s_rows[i], LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_center(s_rows[i]);
-    }
-
-    s_mascot = ui_pixel_mascot_create(s_menu_scr, 101, 242);
-
-    menu_refresh();
-    lv_screen_load(s_menu_scr);
-}
-
-static void enter_menu(void) {
-    menu_build();
-}
-
-static demo_nav_input_t navigation_input(bsp_btn_t btn, bsp_btn_ev_t event) {
-    if (event == BSP_BTN_LONG && btn == BSP_BTN_OK) return DEMO_NAV_INPUT_OK_LONG;
-    if (event != BSP_BTN_CLICK) return DEMO_NAV_INPUT_OTHER;
-    if (btn == BSP_BTN_UP) return DEMO_NAV_INPUT_UP_CLICK;
-    if (btn == BSP_BTN_DOWN) return DEMO_NAV_INPUT_DOWN_CLICK;
-    if (btn == BSP_BTN_OK) return DEMO_NAV_INPUT_OK_CLICK;
-    return DEMO_NAV_INPUT_OTHER;
-}
-
-static void process_input(const input_event_t *input) {
-    demo_nav_input_t nav_input = navigation_input(input->btn, input->event);
-
-    if (s_navigation.active >= 0) {
-        demo_nav_result_t result = demo_navigation_handle(&s_navigation, nav_input, true);
-        const demo_entry_t *demo = &DEMOS[result.index];
-        if (result.action == DEMO_NAV_ACTION_EXIT) {
-            esp_err_t e = demo->stop ? demo->stop() : ESP_OK;
-            if (e != ESP_OK) {
-                ESP_LOGE(TAG, "%s 页面停止失败: %s", demo->name, esp_err_to_name(e));
-                return;
-            }
-            if (!bsp_lvgl_lock(500)) return;
-            demo->exit();
-            demo_navigation_complete_exit(&s_navigation);
-            enter_menu();
-            bsp_lvgl_unlock();
-        } else if (result.action == DEMO_NAV_ACTION_FORWARD) {
-            demo->key(input->btn, input->event);
-        }
-        return;
-    }
-
-    if (nav_input == DEMO_NAV_INPUT_OTHER || nav_input == DEMO_NAV_INPUT_OK_LONG) return;
-    if (!bsp_lvgl_lock(500)) return;
-    demo_nav_result_t result = demo_navigation_handle(
-        &s_navigation, nav_input, s_ok[s_navigation.selected]);
-    if (result.action == DEMO_NAV_ACTION_REFRESH) {
-        menu_refresh();
-        ui_pixel_mascot_jump(s_mascot);
-    } else if (result.action == DEMO_NAV_ACTION_ENTER) {
-        const demo_entry_t *demo = &DEMOS[result.index];
-        ui_pixel_mascot_jump(s_mascot);
-        lv_obj_delete(s_menu_scr);
-        s_menu_scr = NULL;
-        s_mascot = NULL;
-        demo->enter();
-        bsp_lvgl_unlock();
-
-        esp_err_t e = demo->start ? demo->start() : ESP_OK;
-        if (e != ESP_OK) {
-            ESP_LOGE(TAG, "%s 页面启动失败: %s", demo->name, esp_err_to_name(e));
-        }
-        return;
-    }
-    bsp_lvgl_unlock();
-}
-
-static void input_task(void *arg) {
-    (void)arg;
-    input_event_t input;
-    for (;;) {
-        if (xQueueReceive(s_input_queue, &input, portMAX_DELAY) == pdTRUE) {
-            process_input(&input);
-        }
-    }
-}
-
-static esp_err_t input_dispatch_init(void) {
-    s_input_queue = xQueueCreate(INPUT_QUEUE_DEPTH, sizeof(input_event_t));
-    if (!s_input_queue) return ESP_ERR_NO_MEM;
-    if (xTaskCreate(input_task, "demo_input", 4096, NULL, 5, &s_input_task) != pdPASS) {
-        vQueueDelete(s_input_queue);
-        s_input_queue = NULL;
-        return ESP_ERR_NO_MEM;
-    }
-    return ESP_OK;
-}
-
-static void input_dispatch_deinit(void) {
-    s_input_ready = false;
-    if (s_input_task) {
-        vTaskDelete(s_input_task);
-        s_input_task = NULL;
-    }
-    if (s_input_queue) {
-        vQueueDelete(s_input_queue);
-        s_input_queue = NULL;
-    }
-}
-
-// Waking from deep sleep by key reboots the chip while that key is still held: the
-// button component starts a few hundred milliseconds later, registers a press that
-// is already down, and grades it a long press once it has been down for its
-// threshold (500 ms here), so an unintended action fires almost immediately. Drop
-// key actions until that press comes up; the deadline is only a safety net so a
-// stuck key cannot leave the pad dead. The state machine lives in key_guard.h so it
-// can be unit-tested without the rest of the demo.
-#define KEY_GUARD_MAX_US (10LL * 1000 * 1000)
 static key_guard_t s_key_guard;
 
-// button callbacks run on the shared esp_timer task; enqueue only and return immediately.
-static void on_key(bsp_btn_t btn, bsp_btn_ev_t ev, void *user) {
+static uint32_t s_idle_ms;
+static bool s_dimmed;
+static bool s_panel_off;
+static uint32_t s_sec_accum_ms;
+static uint32_t s_save_sec;
+static uint32_t s_net_sec;
+static int s_cached_soc = -1;
+static bool s_dirty_save;
+
+static uint8_t target_brightness_pct(void)
+{
+    switch (s_world.brightness_level) {
+    case 0:  return 30;
+    case 2:  return 90;
+    default: return 60;
+    }
+}
+
+static uint32_t dim_delay_ms(void)
+{
+    switch (s_world.screen_timeout_mode) {
+    case SCREEN_TIMEOUT_1MIN:   return DIM_DELAY_1MIN_MS;
+    case SCREEN_TIMEOUT_3MIN:   return DIM_DELAY_3MIN_MS;
+    case SCREEN_TIMEOUT_ALWAYS: return 0u;
+    default:                    return DIM_DELAY_3MIN_MS;
+    }
+}
+
+static uint32_t disoff_timeout_ms(void)
+{
+    switch (s_world.screen_timeout_mode) {
+    case SCREEN_TIMEOUT_1MIN:   return 60000u;
+    case SCREEN_TIMEOUT_3MIN:   return 180000u;
+    case SCREEN_TIMEOUT_ALWAYS: return 0u;
+    default:                    return 180000u;
+    }
+}
+
+static void apply_screen_power(bool wake_now)
+{
+    if (wake_now) {
+        s_idle_ms = 0;
+        if (s_panel_off || s_ui.display_off) {
+            s_panel_off = false;
+            s_ui.display_off = false;
+            tarantula_ui_set_paused(false);
+            if (bsp_lvgl_lock(500)) {
+                esp_lcd_panel_handle_t panel = bsp_display_panel();
+                if (panel) esp_lcd_panel_disp_on_off(panel, true);
+                lv_obj_t *scr = lv_screen_active();
+                if (scr) lv_obj_invalidate(scr);
+                bsp_lvgl_unlock();
+            }
+            tarantula_sfx_wake();
+        }
+        s_dimmed = false;
+        bsp_display_backlight(target_brightness_pct());
+        return;
+    }
+
+    uint32_t off_ms = disoff_timeout_ms();
+    uint32_t dim_ms = dim_delay_ms();
+    if (off_ms == 0u || s_ui.page == PAGE_BLUFI_SETUP) {
+        if (s_dimmed) {
+            s_dimmed = false;
+            bsp_display_backlight(target_brightness_pct());
+        }
+        return;
+    }
+
+    if (!s_panel_off && s_idle_ms >= off_ms) {
+        s_panel_off = true;
+        s_ui.display_off = true;
+        s_dimmed = false;
+        tarantula_ui_set_paused(true);
+        bsp_display_backlight(0);
+        if (bsp_lvgl_lock(500)) {
+            esp_lcd_panel_handle_t panel = bsp_display_panel();
+            if (panel) esp_lcd_panel_disp_on_off(panel, false);
+            bsp_lvgl_unlock();
+        }
+        tarantula_sfx_sleep();
+    } else if (!s_panel_off && !s_dimmed && dim_ms > 0u && s_idle_ms >= dim_ms) {
+        s_dimmed = true;
+        uint8_t dim = target_brightness_pct() / 4u;
+        bsp_display_backlight(dim < 8u ? 8u : dim);
+    }
+}
+
+static ui_key_input_t map_key(bsp_btn_t btn, bsp_btn_ev_t ev)
+{
+    if (ev == BSP_BTN_LONG) {
+        if (btn == BSP_BTN_UP) return KEY_IN_UP_LONG;
+        if (btn == BSP_BTN_DOWN) return KEY_IN_DOWN_LONG;
+        if (btn == BSP_BTN_OK) return KEY_IN_OK_LONG;
+        return KEY_IN_OTHER;
+    }
+    if (ev != BSP_BTN_CLICK) return KEY_IN_OTHER;
+    if (btn == BSP_BTN_UP) return KEY_IN_UP_CLICK;
+    if (btn == BSP_BTN_DOWN) return KEY_IN_DOWN_CLICK;
+    if (btn == BSP_BTN_OK) return KEY_IN_OK_CLICK;
+    return KEY_IN_OTHER;
+}
+
+static void handle_effect(ui_effect_t eff)
+{
+    switch (eff) {
+    case UI_EFFECT_SFX_CLICK:
+        tarantula_sfx_play(SFX_CLICK);
+        break;
+    case UI_EFFECT_SFX_FEED:
+        tarantula_sfx_play(SFX_FEED);
+        s_dirty_save = true;
+        break;
+    case UI_EFFECT_SFX_MIST:
+        tarantula_sfx_play(SFX_MIST);
+        s_dirty_save = true;
+        break;
+    case UI_EFFECT_SFX_TRAVEL_GO:
+        tarantula_sfx_play(SFX_TRAVEL_GO);
+        s_dirty_save = true;
+        break;
+    case UI_EFFECT_SFX_RETURN:
+        tarantula_sfx_play(SFX_RETURN);
+        s_dirty_save = true;
+        break;
+    case UI_EFFECT_SFX_MOLT:
+        tarantula_sfx_play(SFX_MOLT);
+        s_dirty_save = true;
+        break;
+    case UI_EFFECT_SAVE_NOW:
+        tarantula_sfx_play(SFX_CLICK);
+        tarantula_sfx_set_enabled(s_world.sound_enabled != 0u);
+        s_dirty_save = true;
+        break;
+    case UI_EFFECT_APPLY_BRIGHTNESS:
+        tarantula_sfx_play(SFX_CLICK);
+        apply_screen_power(true);
+        s_dirty_save = true;
+        break;
+    case UI_EFFECT_NET_SYNC_NOW:
+        tarantula_sfx_play(SFX_CLICK);
+        tarantula_net_request_sync();
+        break;
+    case UI_EFFECT_ENTER_BLUFI:
+        tarantula_sfx_play(SFX_CLICK);
+        tarantula_net_enter_blufi();
+        break;
+    case UI_EFFECT_EXIT_BLUFI:
+        tarantula_sfx_play(SFX_CLICK);
+        tarantula_net_exit_blufi();
+        tarantula_net_request_sync();
+        s_dirty_save = true;
+        break;
+    case UI_EFFECT_BLUFI_RECONNECT:
+        tarantula_sfx_play(SFX_CLICK);
+        tarantula_net_blufi_reconnect();
+        break;
+    case UI_EFFECT_BLUFI_CLEAR_WIFI:
+        tarantula_sfx_play(SFX_CLICK);
+        tarantula_net_blufi_clear_wifi();
+        break;
+    default:
+        break;
+    }
+}
+
+static void app_task(void *arg)
+{
+    (void)arg;
+    input_event_t ev;
+    uint32_t last_tick_ms = (uint32_t)(esp_timer_get_time() / 1000LL);
+
+    for (;;) {
+        bool got_key = (xQueueReceive(s_input_queue, &ev, pdMS_TO_TICKS(ANIM_TICK_MS)) == pdTRUE);
+        uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000LL);
+        uint32_t dt_ms = now_ms - last_tick_ms;
+        if (dt_ms > 250u) dt_ms = ANIM_TICK_MS;
+        last_tick_ms = now_ms;
+
+        time_t unix_now = 0;
+        time(&unix_now);
+        int64_t now_unix = (unix_now > 1700000000LL) ? (int64_t)unix_now : 0;
+
+        if (got_key) {
+            ui_key_input_t kin = map_key(ev.btn, ev.event);
+            if (kin != KEY_IN_OTHER) {
+                bool was_off = s_panel_off || s_ui.display_off;
+                ui_effect_t eff = tarantula_ui_handle_key(&s_ui, &s_world, kin, now_unix);
+                apply_screen_power(true);
+                if (!was_off) {
+                    handle_effect(eff);
+                }
+            } else if ((s_panel_off || s_ui.display_off) && ev.event == BSP_BTN_DOUBLE) {
+                apply_screen_power(true);
+            }
+        } else {
+            s_idle_ms += dt_ms;
+            apply_screen_power(false);
+        }
+
+        uint8_t prev_act = s_world.slots[s_world.active_slot].activity;
+        tarantula_step_anim_ms(&s_world, dt_ms);
+        uint8_t cur_act = s_world.slots[s_world.active_slot].activity;
+        if (prev_act != cur_act) {
+            if (cur_act == ACT_MOLT_REVEAL) {
+                tarantula_sfx_play(SFX_MOLT);
+            }
+            if (cur_act == ACT_IDLE || cur_act == ACT_TRAVEL_AWAY) {
+                s_dirty_save = true;
+            }
+        }
+
+        tarantula_ui_tick_ms(&s_ui, &s_world, dt_ms);
+        if (!s_ui.display_off && !s_dimmed) {
+            tarantula_anim_step(&s_anim, &s_world.slots[s_world.active_slot], dt_ms);
+        }
+
+        bool need_dim_refresh = false;
+        s_sec_accum_ms += dt_ms;
+        if (s_sec_accum_ms >= 1000u) {
+            s_sec_accum_ms -= 1000u;
+            uint8_t old_active_act = s_world.slots[s_world.active_slot].activity;
+            uint8_t old_min = s_world.minute;
+            tarantula_tick_1s(&s_world, now_unix);
+            if (old_active_act != ACT_TRAVEL_RETURN_WAIT &&
+                s_world.slots[s_world.active_slot].activity == ACT_TRAVEL_RETURN_WAIT) {
+                /* Auto-wake display and chime when Pomodoro travel countdown finishes */
+                apply_screen_power(true);
+                tarantula_sfx_play(SFX_RETURN);
+                s_dirty_save = true;
+            }
+            if (s_dimmed && !s_ui.display_off) {
+                if (s_world.slots[s_world.active_slot].activity == ACT_TRAVEL_AWAY ||
+                    s_world.minute != old_min) {
+                    need_dim_refresh = true;
+                }
+            }
+
+            if ((s_save_sec % 10u) == 0u) {
+                s_cached_soc = bsp_battery_soc();
+            }
+            s_save_sec++;
+            if (s_dirty_save || s_save_sec >= SAVE_PERIOD_SEC) {
+                s_dirty_save = false;
+                s_save_sec = 0u;
+                tarantula_storage_save(&s_world);
+            }
+
+            s_net_sec++;
+            if (s_net_sec >= NET_SYNC_PERIOD_SEC) {
+                s_net_sec = 0u;
+                tarantula_net_request_sync();
+            }
+        }
+
+        tarantula_net_status_t net_st;
+        tarantula_net_get_status(&net_st);
+        if (net_st.pending_apply) {
+            if (net_st.synced_unix > 1700000000LL) {
+                tarantula_on_sntp_synced(&s_world, net_st.synced_unix,
+                                         net_st.synced_month, net_st.synced_hour, net_st.synced_minute);
+            }
+            if (net_st.weather_ok) {
+                s_world.weather = net_st.synced_weather;
+                s_world.temperature_c = net_st.synced_temp_c;
+                s_world.weather_synced = 1u;
+            }
+            tarantula_net_clear_pending_apply();
+            s_dirty_save = true;
+            need_dim_refresh = true;
+        }
+
+        if (!s_ui.display_off && (!s_dimmed || need_dim_refresh) && bsp_lvgl_lock(120)) {
+            tarantula_ui_render(&s_world, &s_ui, &s_anim, &net_st, s_cached_soc);
+            bsp_lvgl_unlock();
+        }
+    }
+}
+
+/* Preserved key-wake contract: key_guard_consume MUST run before !s_input_ready */
+static void on_key(bsp_btn_t btn, bsp_btn_ev_t ev, void *user)
+{
     (void)user;
-    // Consume the guard before the readiness check: a release can arrive after the
-    // post-init voltage sample but before input dispatch is ready, and dropping it
-    // here would leave the guard armed to swallow the next real press.
     const bool was_armed = s_key_guard.armed;
     if (key_guard_consume(&s_key_guard, ev == BSP_BTN_RELEASE, esp_timer_get_time())) {
-        // The release and the deadline both arrive on this task; log the disarm
-        // transition once it happens.
         if (was_armed && !s_key_guard.armed) {
-            ESP_LOGI(TAG, "唤醒键已松手,按键恢复响应");
+            ESP_LOGI(TAG, "唤醒键已松手，按键恢复响应");
         }
         return;
     }
@@ -214,66 +346,63 @@ static void on_key(bsp_btn_t btn, bsp_btn_ev_t ev, void *user) {
     (void)xQueueSend(s_input_queue, &input, 0);
 }
 
-void app_main(void) {
-    ESP_LOGI(TAG, "FoloToy AI Passport BSP demo 启动");
+void app_main(void)
+{
+    ESP_LOGI(TAG, "《毛足蛛 · 丝绒小窝》启动");
     const uint32_t wake_causes = esp_sleep_get_wakeup_causes();
-    if (wake_causes & ~(1u << ESP_SLEEP_WAKEUP_UNDEFINED)) {
-        ESP_LOGI(TAG, "休眠唤醒原因位图: 0x%02x", (unsigned)wake_causes);
-    }
-    // 按键唤醒时,那颗键在整个启动期间还按着。先挡住它的动作(见 on_key)。
     if (wake_causes & (1u << ESP_SLEEP_WAKEUP_GPIO)) {
         key_guard_arm(&s_key_guard, esp_timer_get_time(), KEY_GUARD_MAX_US);
-        ESP_LOGI(TAG, "按键唤醒:先屏蔽按键动作,直到那颗键松手");
     }
 
     bsp_i2c_init();
-    bsp_i2c_scan();
+    tarantula_storage_init();
 
-    // 屏幕是本 demo 的 UI 载体,失败就没有菜单可言 —— 打清楚日志后退出,
-    // 不做"串口菜单"降级(那会让本文件复杂一倍,违背参考示例的初衷)。
+    if (!tarantula_storage_load(&s_world)) {
+        tarantula_world_init(&s_world, esp_random());
+        tarantula_storage_save(&s_world);
+    } else {
+        time_t now_t = 0;
+        time(&now_t);
+        tarantula_reconcile_poweroff(&s_world, now_t > 1700000000LL, (int64_t)now_t);
+    }
+
     if (bsp_display_init() != ESP_OK || !bsp_lvgl_init()) {
-        ESP_LOGE(TAG, "显示/LVGL 初始化失败,demo 无法继续。"
-                      "检查 SPI 接线(MOSI=%d SCLK=%d CS=%d DC=%d BL=%d)",
+        ESP_LOGE(TAG, "显示/LVGL 初始化失败 (MOSI=%d SCLK=%d CS=%d DC=%d BL=%d)",
                  BSP_LCD_MOSI, BSP_LCD_SCLK, BSP_LCD_CS, BSP_LCD_DC, BSP_LCD_BL);
         return;
     }
-    bsp_display_backlight(100);
+    bsp_display_backlight(target_brightness_pct());
 
-    demo_navigation_init(&s_navigation, DEMO_COUNT);
+    bsp_battery_init();
+    s_cached_soc = bsp_battery_soc();
+    tarantula_sfx_init();
+    tarantula_sfx_set_enabled(s_world.sound_enabled != 0u);
 
-    // 其余外设单项失败不阻塞:菜单里标 [FAIL],其他项照常可测。
-    s_ok[0] = true;                                   // Display 已确认可用
-    esp_err_t input_err = input_dispatch_init();
-    esp_err_t button_err = input_err == ESP_OK
-                         ? bsp_button_init(on_key, NULL)
-                         : ESP_ERR_INVALID_STATE;
-    s_ok[1] = input_err == ESP_OK && button_err == ESP_OK;
-    if (input_err != ESP_OK) {
-        ESP_LOGE(TAG, "按键事件任务创建失败: %s", esp_err_to_name(input_err));
-    } else if (button_err != ESP_OK) {
-        ESP_LOGE(TAG, "按键初始化失败: %s", esp_err_to_name(button_err));
-        input_dispatch_deinit();
-    } else if (s_key_guard.armed) {
-        // 若唤醒键在按键驱动启动前就已松手,组件不会产生 release 事件,守卫会一直
-        // 拦到兜底。初始化完成后按真实电压同步一次:已松手立即撤防。
-        const bool released = bsp_button_read_mv() >= BSP_BTN_MV_RELEASED_MIN;
-        key_guard_sync_released(&s_key_guard, released);
-        if (!s_key_guard.armed) {
-            ESP_LOGI(TAG, "唤醒键在按键驱动启动前已松手,提前撤防");
-        }
-    }
-    s_ok[2] = (bsp_audio_init() == ESP_OK);
-    s_ok[3] = (bsp_battery_init() == ESP_OK);
-    s_ok[4] = true;                                    // 页面内按需初始化并显示错误
-    s_ok[5] = true;
-    s_ok[6] = true;
+    tarantula_ui_state_init(&s_ui, &s_world);
+    tarantula_anim_init(&s_anim, &s_world.slots[s_world.active_slot]);
 
     if (bsp_lvgl_lock(1000)) {
-        enter_menu();
+        tarantula_ui_create(&s_world, &s_ui, &s_anim);
         bsp_lvgl_unlock();
-        s_input_ready = true;
     }
 
-    ESP_LOGI(TAG, "就绪:Display=%d Button=%d Audio=%d Battery=%d",
-             s_ok[0], s_ok[1], s_ok[2], s_ok[3]);
+    s_input_queue = xQueueCreate(INPUT_QUEUE_DEPTH, sizeof(input_event_t));
+    if (s_input_queue && bsp_button_init(on_key, NULL) == ESP_OK) {
+        if (s_key_guard.armed) {
+            key_guard_sync_released(&s_key_guard, bsp_button_read_mv() >= BSP_BTN_MV_RELEASED_MIN);
+        }
+        s_input_ready = true;
+    } else {
+        ESP_LOGE(TAG, "按键初始化失败");
+    }
+
+    tarantula_net_init();
+    /* Trigger one initial short SNTP+weather sync if Wi-Fi credentials were saved */
+    tarantula_net_request_sync();
+
+    ESP_LOGI(TAG, "Free heap=%lu, largest block=%lu",
+             (unsigned long)esp_get_free_heap_size(),
+             (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+
+    xTaskCreate(app_task, "tarantula_app", 5120, NULL, 5, &s_app_task);
 }

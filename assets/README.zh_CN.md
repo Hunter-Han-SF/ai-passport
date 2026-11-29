@@ -15,6 +15,11 @@
 - 添加字库前评估 Flash 与内部 RAM 影响；ESP32-C3 无 PSRAM。
 - 不提交许可不允许分发的字库。
 
+| 文件 | 规格与格式 | 来源、许可与生成命令 |
+| --- | --- | --- |
+| `fonts/tarantula_font_14.c` | 12 px 栅格（行高 16）、643 字形、PLAIN 4 bpp、约 40.3 KB Flash | 通过 `python tools/gen_tarantula_fonts.py` 基于 Noto Sans CJK SC Regular（SIL OFL 1.1）生成；覆盖 ASCII `0x20-0x7E` 及 `main/` 全部中文字符串（`FORMAT0_TINY` + `SPARSE_TINY`）。 |
+| `fonts/tarantula_font_18.c` | 16 px 栅格（行高 20）、643 字形、PLAIN 4 bpp、约 69.8 KB Flash | 通过 `python tools/gen_tarantula_fonts.py` 基于 Noto Sans CJK SC Regular（SIL OFL 1.1）生成；覆盖 ASCII `0x20-0x7E` 及 `main/` 全部中文字符串（`FORMAT0_TINY` + `SPARSE_TINY`）。 |
+
 ## 图片（images）
 
 可复用的源图与生成的显示资产放在 `images/`。
@@ -25,6 +30,7 @@
 | [`images/readme-hardware-specs.png`](images/readme-hardware-specs.png) | 2172 × 724，PNG RGBA | 保留为可选技术参考图，不再用于首页主视觉。于 2026-09-17 使用内置图像生成工具为本仓库生成；已根据文档中的硬件能力契约核对图中的六项标签与参数。 |
 | [`images/logo-wordmark.png`](images/logo-wordmark.png) | 1648 × 336，PNG RGBA | 从仓库原始 `images/logo.png` 中精确裁切并去除背景的黑色字标；用于中英文项目 README 的浅色主题。 |
 | [`images/logo-wordmark-dark.png`](images/logo-wordmark-dark.png) | 1648 × 336，PNG RGBA | 提取字标的白色版本；README 使用 `<picture>` 在 GitHub 深色主题下显示。 |
+| `images/tarantula/*.png` | 13 张 PNG 原画母本（896 × 1200 栖息地背景、1024 × 1024 独立蜘蛛/蜕皮、1200 × 896 奇物表及卵囊/食丸/旧皮道具） | 使用内置图像生成工具为《毛足蛛 · 丝绒小窝》应用绘制的彩铅绘本原画；由 `python tools/gen_tarantula_assets.py` 转换为 `main/tarantula_assets_*.c`（`RGB565` 背景与 `RGB565A8` 网格形变动画帧和图标）。 |
 
 - 使用描述性命名，并记录尺寸、像素格式、转换步骤与目标路径。
 - 优先采用适合 240 × 320 RGB565 显示的格式，并纳入 Flash 与内部 RAM 考量。
