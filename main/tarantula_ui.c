@@ -1,5 +1,6 @@
 #include "tarantula_ui.h"
 #include "tarantula_assets.h"
+#include "tarantula_assets_sp3d.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -46,7 +47,8 @@ static lv_obj_t *s_leaf_note_img;
 static lv_obj_t *s_away_pill;
 static lv_obj_t *s_away_lbl;
 
-/* Dual cross-fading V8 colored-pencil spider sprite layers + state-transition dissolve layer */
+/* Ground shadow for airborne jumping-spider leaps + 1:1 true-3D sprite layers */
+static lv_obj_t *s_jump_air_shadow;
 static lv_obj_t *s_spider_prev_img;
 static lv_obj_t *s_spider_a_img;
 static lv_obj_t *s_spider_b_img;
@@ -75,6 +77,11 @@ static lv_obj_t *s_bat_fill;
 static lv_obj_t *s_toast_box;
 static lv_obj_t *s_toast_lbl;
 
+/* Home-idle bottom triple frosted status pills (Hunger, Humidity & Mood) */
+static lv_obj_t *s_home_stat_pill[3];
+static lv_obj_t *s_home_stat_val[3];
+static lv_obj_t *s_home_stat_bar[3];
+
 /* P1 Starter Select overlay (V8 circular silk-web medallions over moss cushions) */
 static lv_obj_t *s_p1_layer;
 static lv_obj_t *s_p1_pads[TARANTULA_SLOT_COUNT];
@@ -96,15 +103,15 @@ static lv_obj_t *s_sub_pointer;
 
 /* P6..P9 Journal Card */
 static lv_obj_t *s_journal_card;
-static lv_obj_t *s_journal_dots[4];
+static lv_obj_t *s_journal_dots[8];
 static lv_obj_t *s_journal_title;
 static lv_obj_t *s_journal_badge;
 static lv_obj_t *s_journal_badge_lbl;
 
-/* P6 Status widgets */
+/* P6 Status widgets (3x2 grid: Hunger, Humidity, Mood, Silk, Growth, Personality) */
 static lv_obj_t *s_p6_group;
-static lv_obj_t *s_p6_stat_val[4];
-static lv_obj_t *s_p6_stat_bar[4];
+static lv_obj_t *s_p6_stat_val[6];
+static lv_obj_t *s_p6_stat_bar[6];
 static lv_obj_t *s_p6_footer_box;
 static lv_obj_t *s_p6_footer_lbl;
 
@@ -163,40 +170,6 @@ static const lv_image_dsc_t *s_last_cloud_src[CLOUD_COUNT];
 static const lv_image_dsc_t *s_last_p7_src[TARANTULA_SLOT_COUNT];
 static const lv_image_dsc_t *s_last_p8_icons[6];
 
-static const lv_image_dsc_t *const k_sling_frames[TARANTULA_SPIDER_FRAMES] = {
-    &asset_sp_sling_f0, &asset_sp_sling_f1, &asset_sp_sling_f2, &asset_sp_sling_f3,
-    &asset_sp_sling_f4, &asset_sp_sling_f5, &asset_sp_sling_f6, &asset_sp_sling_f7,
-    &asset_sp_sling_f8, &asset_sp_sling_f9, &asset_sp_sling_f10, &asset_sp_sling_f11,
-};
-static const lv_image_dsc_t *const k_pinktoe_frames[TARANTULA_SPIDER_FRAMES] = {
-    &asset_sp_pinktoe_f0, &asset_sp_pinktoe_f1, &asset_sp_pinktoe_f2, &asset_sp_pinktoe_f3,
-    &asset_sp_pinktoe_f4, &asset_sp_pinktoe_f5, &asset_sp_pinktoe_f6, &asset_sp_pinktoe_f7,
-    &asset_sp_pinktoe_f8, &asset_sp_pinktoe_f9, &asset_sp_pinktoe_f10, &asset_sp_pinktoe_f11,
-};
-static const lv_image_dsc_t *const k_redknee_frames[TARANTULA_SPIDER_FRAMES] = {
-    &asset_sp_redknee_f0, &asset_sp_redknee_f1, &asset_sp_redknee_f2, &asset_sp_redknee_f3,
-    &asset_sp_redknee_f4, &asset_sp_redknee_f5, &asset_sp_redknee_f6, &asset_sp_redknee_f7,
-    &asset_sp_redknee_f8, &asset_sp_redknee_f9, &asset_sp_redknee_f10, &asset_sp_redknee_f11,
-};
-static const lv_image_dsc_t *const k_gbb_frames[TARANTULA_SPIDER_FRAMES] = {
-    &asset_sp_gbb_f0, &asset_sp_gbb_f1, &asset_sp_gbb_f2, &asset_sp_gbb_f3,
-    &asset_sp_gbb_f4, &asset_sp_gbb_f5, &asset_sp_gbb_f6, &asset_sp_gbb_f7,
-    &asset_sp_gbb_f8, &asset_sp_gbb_f9, &asset_sp_gbb_f10, &asset_sp_gbb_f11,
-};
-
-static const lv_image_dsc_t *const k_molt_sling[TARANTULA_MOLT_FRAMES] = {
-    &asset_sp_molt_sling_f0, &asset_sp_molt_sling_f1, &asset_sp_molt_sling_f2,
-};
-static const lv_image_dsc_t *const k_molt_pinktoe[TARANTULA_MOLT_FRAMES] = {
-    &asset_sp_molt_pinktoe_f0, &asset_sp_molt_pinktoe_f1, &asset_sp_molt_pinktoe_f2,
-};
-static const lv_image_dsc_t *const k_molt_redknee[TARANTULA_MOLT_FRAMES] = {
-    &asset_sp_molt_redknee_f0, &asset_sp_molt_redknee_f1, &asset_sp_molt_redknee_f2,
-};
-static const lv_image_dsc_t *const k_molt_gbb[TARANTULA_MOLT_FRAMES] = {
-    &asset_sp_molt_gbb_f0, &asset_sp_molt_gbb_f1, &asset_sp_molt_gbb_f2,
-};
-
 static void set_img_src_cached(lv_obj_t *img, const lv_image_dsc_t *src,
                                const lv_image_dsc_t **cache)
 {
@@ -206,28 +179,40 @@ static void set_img_src_cached(lv_obj_t *img, const lv_image_dsc_t *src,
     }
 }
 
-static const lv_image_dsc_t *spider_frame_src(const spider_slot_t *s, bool molt_bank, uint8_t idx)
+static sp3d_bank_id_t sp3d_bank_for_slot(const spider_slot_t *s)
 {
-    bool show_adult_colors = (s->stage >= STAGE_ADULT) || s->revealed ||
-                             (s->activity == ACT_MOLT_REVEAL && s->molt_count >= 2u);
-    if (molt_bank) {
-        uint8_t m = idx % TARANTULA_MOLT_FRAMES;
-        if (!show_adult_colors && s->stage < STAGE_JUVENILE) return k_molt_sling[m];
-        if (s->species == SPIDER_SPECIES_PINKTOE) return k_molt_pinktoe[m];
-        if (s->species == SPIDER_SPECIES_REDKNEE) return k_molt_redknee[m];
-        return k_molt_gbb[m];
+    if (s->species == SPIDER_SPECIES_JUMPING) {
+        return SP3D_BANK_JUMPING;
     }
-    uint8_t f = idx % TARANTULA_SPIDER_FRAMES;
-    if (!show_adult_colors) return k_sling_frames[f];
-    if (s->species == SPIDER_SPECIES_PINKTOE) return k_pinktoe_frames[f];
-    if (s->species == SPIDER_SPECIES_REDKNEE) return k_redknee_frames[f];
-    return k_gbb_frames[f];
+    bool show_adult = (s->stage >= STAGE_ADULT) || s->revealed ||
+                      (s->activity == ACT_MOLT_REVEAL && s->molt_count >= 2u);
+    if (show_adult) {
+        if (s->species == SPIDER_SPECIES_PINKTOE) return SP3D_BANK_ADULT_PINKTOE;
+        if (s->species == SPIDER_SPECIES_REDKNEE) return SP3D_BANK_ADULT_REDKNEE;
+        return SP3D_BANK_ADULT_GBB;
+    }
+    bool show_juv = (s->stage == STAGE_JUVENILE) ||
+                    (s->activity == ACT_MOLT_REVEAL && s->molt_count == 1u);
+    if (show_juv) {
+        if (s->species == SPIDER_SPECIES_PINKTOE) return SP3D_BANK_JUV_PINKTOE;
+        if (s->species == SPIDER_SPECIES_REDKNEE) return SP3D_BANK_JUV_REDKNEE;
+        return SP3D_BANK_JUV_GBB;
+    }
+    return SP3D_BANK_SLING;
+}
+
+static const sp3d_frame_t *sp3d_frame_for_slot(const spider_slot_t *s, uint8_t idx)
+{
+    sp3d_bank_id_t bank = sp3d_bank_for_slot(s);
+    uint8_t f = (uint8_t)(idx % SP3D_FRAME_COUNT);
+    return &g_sp3d_banks[bank][f];
 }
 
 static const lv_image_dsc_t *codex_portrait(uint8_t species)
 {
     if (species == SPIDER_SPECIES_PINKTOE) return &asset_codex_pinktoe;
     if (species == SPIDER_SPECIES_REDKNEE) return &asset_codex_redknee;
+    if (species == SPIDER_SPECIES_JUMPING) return &asset_codex_jumping;
     return &asset_codex_gbb;
 }
 
@@ -265,7 +250,8 @@ static const lv_image_dsc_t *bg_for_state(const tarantula_world_t *w, const tara
     switch (w->active_slot) {
     case 0:  return &asset_bg_canopy;
     case 1:  return &asset_bg_burrow;
-    default: return &asset_bg_silkvalley;
+    case 2:  return &asset_bg_silkvalley;
+    default: return &asset_bg_fern;
     }
 }
 
@@ -288,6 +274,12 @@ static const lv_image_dsc_t *treasure_icon(uint8_t tid)
         &asset_ic_tr_12, &asset_ic_tr_13, &asset_ic_tr_14, &asset_ic_tr_15,
         &asset_ic_tr_16, &asset_ic_tr_17, &asset_ic_tr_18, &asset_ic_tr_19,
         &asset_ic_tr_20, &asset_ic_tr_21, &asset_ic_tr_22, &asset_ic_tr_23,
+        &asset_ic_tr_24, &asset_ic_tr_25, &asset_ic_tr_26, &asset_ic_tr_27,
+        &asset_ic_tr_28, &asset_ic_tr_29, &asset_ic_tr_30, &asset_ic_tr_31,
+        &asset_ic_tr_32, &asset_ic_tr_33, &asset_ic_tr_34, &asset_ic_tr_35,
+        &asset_ic_tr_36, &asset_ic_tr_37, &asset_ic_tr_38, &asset_ic_tr_39,
+        &asset_ic_tr_40, &asset_ic_tr_41, &asset_ic_tr_42, &asset_ic_tr_43,
+        &asset_ic_tr_44, &asset_ic_tr_45, &asset_ic_tr_46, &asset_ic_tr_47,
     };
     return k_icons[tid % TARANTULA_TREASURE_COUNT];
 }
@@ -296,25 +288,30 @@ static void create_p1_layer(lv_obj_t *parent)
 {
     s_p1_layer = make_clean_box(parent, 0, 0, 240, 320);
 
-    lv_obj_t *t1 = make_label(s_p1_layer, "林间三处栖位", &tarantula_font_18, COL_INK);
+    lv_obj_t *t1 = make_label(s_p1_layer, "林间四处栖位", &tarantula_font_18, COL_INK);
     lv_obj_align(t1, LV_ALIGN_TOP_MID, 0, 34);
-    lv_obj_t *t2 = make_label(s_p1_layer, "三枚神秘丝绒卵囊 · 成年揭晓品种", &tarantula_font_14, COL_SOFT);
+    lv_obj_t *t2 = make_label(s_p1_layer, "四枚丝绒卵囊 · 含可爱黑跳蛛", &tarantula_font_14, COL_SOFT);
     lv_obj_align(t2, LV_ALIGN_TOP_MID, 0, 56);
 
-    static const char *const spot_names[3] = { "树冠苔枝", "暖沙树洞", "枯藤丝谷" };
-    static const char *const spot_subs[3]  = { "一号·？？？", "二号·？？？", "三号·？？？" };
-    static const uint32_t pad_cols[3]      = { 0x8EB282u, 0xCEAA80u, 0xAEA0BEu };
-    static const int cx_pos[3]             = { 44, 120, 196 };
+    static const char *const spot_names[TARANTULA_SLOT_COUNT] = {
+        "树冠苔枝", "暖沙树洞", "枯藤丝谷", "露珠蕨叶",
+    };
+    static const char *const spot_subs[TARANTULA_SLOT_COUNT]  = {
+        "一号·？？？", "二号·？？？", "三号·？？？", "四号·黑跳蛛",
+    };
+    static const uint32_t pad_cols[TARANTULA_SLOT_COUNT] = {
+        0x8EB282u, 0xCEAA80u, 0xAEA0BEu, 0x7EB48Eu,
+    };
+    static const int cx_pos[TARANTULA_SLOT_COUNT] = { 66, 174, 66, 174 };
+    static const int cy_pos[TARANTULA_SLOT_COUNT] = { 104, 104, 200, 200 };
 
-    for (int i = 0; i < 3; ++i) {
-        /* Subtle translucent ground cushion shadow under each circular egg medallion */
-        s_p1_pads[i] = make_clean_box(s_p1_layer, cx_pos[i] - 24, 150, 48, 8);
+    for (int i = 0; i < TARANTULA_SLOT_COUNT; ++i) {
+        s_p1_pads[i] = make_clean_box(s_p1_layer, cx_pos[i] - 20, cy_pos[i] + 24, 40, 6);
         lv_obj_set_style_radius(s_p1_pads[i], LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_bg_color(s_p1_pads[i], lv_color_hex(pad_cols[i]), 0);
         lv_obj_set_style_bg_opa(s_p1_pads[i], LV_OPA_30, 0);
 
-        /* Circular cream silk-web medallion (V8 page 01 style) */
-        s_p1_rings[i] = make_clean_box(s_p1_layer, cx_pos[i] - 34, 82, 68, 68);
+        s_p1_rings[i] = make_clean_box(s_p1_layer, cx_pos[i] - 26, cy_pos[i] - 26, 52, 52);
         lv_obj_set_style_radius(s_p1_rings[i], LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_bg_color(s_p1_rings[i], lv_color_hex(0xFAF5EAu), 0);
         lv_obj_set_style_bg_opa(s_p1_rings[i], LV_OPA_COVER, 0);
@@ -323,19 +320,28 @@ static void create_p1_layer(lv_obj_t *parent)
 
         s_p1_eggs[i] = lv_image_create(s_p1_rings[i]);
         lv_image_set_src(s_p1_eggs[i], &asset_sp_egg_sac);
+        lv_image_set_scale(s_p1_eggs[i], 188);
         lv_obj_center(s_p1_eggs[i]);
 
+        /* Soft cream backing behind bottom row labels so text stays crisp over moss art */
+        if (i >= 2) {
+            lv_obj_t *lbl_bg = make_clean_box(s_p1_layer, cx_pos[i] - 42, cy_pos[i] + 30, 84, 34);
+            lv_obj_set_style_radius(lbl_bg, 8, 0);
+            lv_obj_set_style_bg_color(lbl_bg, lv_color_hex(0xFAF5E8u), 0);
+            lv_obj_set_style_bg_opa(lbl_bg, LV_OPA_80, 0);
+        }
+
         s_p1_titles[i] = make_label(s_p1_layer, spot_names[i], &tarantula_font_14, COL_INK);
-        lv_obj_set_width(s_p1_titles[i], 74);
+        lv_obj_set_width(s_p1_titles[i], 84);
         lv_obj_set_style_text_align(s_p1_titles[i], LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_set_pos(s_p1_titles[i], cx_pos[i] - 37, 162);
+        lv_obj_set_pos(s_p1_titles[i], cx_pos[i] - 42, cy_pos[i] + 32);
 
         s_p1_subs[i] = make_label(s_p1_layer, spot_subs[i], &tarantula_font_14, COL_SOFT);
-        lv_obj_set_width(s_p1_subs[i], 74);
+        lv_obj_set_width(s_p1_subs[i], 84);
         lv_obj_set_style_text_align(s_p1_subs[i], LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_set_pos(s_p1_subs[i], cx_pos[i] - 37, 179);
+        lv_obj_set_pos(s_p1_subs[i], cx_pos[i] - 42, cy_pos[i] + 48);
 
-        s_p1_dots[i] = make_clean_box(s_p1_layer, 102 + i * 16, 286, 7, 7);
+        s_p1_dots[i] = make_clean_box(s_p1_layer, 94 + i * 16, 288, 7, 7);
         lv_obj_set_style_radius(s_p1_dots[i], LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_bg_opa(s_p1_dots[i], LV_OPA_COVER, 0);
     }
@@ -410,16 +416,18 @@ static void create_journal_card(lv_obj_t *parent)
     lv_obj_set_style_border_width(s_journal_card, 2, 0);
     lv_obj_set_style_border_color(s_journal_card, lv_color_hex(COL_BORDER), 0);
 
-    for (int i = 0; i < 4; ++i) {
-        s_journal_dots[i] = make_clean_box(s_journal_card, 84 + i * 12, 7, 6, 6);
+    for (int i = 0; i < 8; ++i) {
+        s_journal_dots[i] = make_clean_box(s_journal_card, 72 + i * 9, 7, 5, 5);
         lv_obj_set_style_radius(s_journal_dots[i], LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_bg_opa(s_journal_dots[i], LV_OPA_COVER, 0);
     }
 
     s_journal_title = make_label(s_journal_card, "", &tarantula_font_14, COL_INK);
     lv_obj_set_pos(s_journal_title, 12, 18);
+    lv_obj_set_width(s_journal_title, 120);
+    lv_label_set_long_mode(s_journal_title, LV_LABEL_LONG_CLIP);
 
-    s_journal_badge = make_clean_box(s_journal_card, 132, 16, 68, 18);
+    s_journal_badge = make_clean_box(s_journal_card, 136, 16, 64, 18);
     lv_obj_set_style_radius(s_journal_badge, 9, 0);
     lv_obj_set_style_bg_color(s_journal_badge, lv_color_hex(COL_SAGE_BG), 0);
     lv_obj_set_style_bg_opa(s_journal_badge, LV_OPA_COVER, 0);
@@ -428,30 +436,34 @@ static void create_journal_card(lv_obj_t *parent)
     s_journal_badge_lbl = make_label(s_journal_badge, "", &tarantula_font_14, COL_SAGE_TX);
     lv_obj_center(s_journal_badge_lbl);
 
-    /* P6 Status Group (V8 exact 4-bar palette) */
+    /* P6 Status Group (3x2 grid: Hunger, Humidity, Mood, Silk, Growth, Personality) */
     s_p6_group = make_clean_box(s_journal_card, 0, 38, 212, 112);
-    static const char *const stat_names[4] = { "饱食", "湿度", "丝毯", "蜕皮" };
-    static const uint32_t stat_cols[4] = { COL_ACCENT, 0x5CA8A6u, 0x867AB8u, 0xD67282u };
-    for (int i = 0; i < 4; ++i) {
+    static const char *const stat_names[6] = { "饱食", "湿度", "心情", "丝毯", "成长", "性格" };
+    static const uint32_t stat_cols[6] = {
+        COL_ACCENT, 0x5CA8A6u, 0xE47890u, 0x867AB8u, 0xD67282u, COL_SAGE
+    };
+    for (int i = 0; i < 6; ++i) {
         int sx = (i % 2 == 0) ? 12 : 110;
-        int sy = (i < 2) ? 4 : 38;
+        int sy = (i / 2) * 26;
         lv_obj_t *n = make_label(s_p6_group, stat_names[i], &tarantula_font_14, COL_SOFT);
         lv_obj_set_pos(n, sx, sy);
 
         s_p6_stat_val[i] = make_label(s_p6_group, "0%", &tarantula_font_14, COL_INK);
-        lv_obj_set_pos(s_p6_stat_val[i], sx + 56, sy);
+        lv_obj_set_width(s_p6_stat_val[i], 50);
+        lv_obj_set_style_text_align(s_p6_stat_val[i], LV_TEXT_ALIGN_RIGHT, 0);
+        lv_obj_set_pos(s_p6_stat_val[i], sx + 38, sy);
 
-        lv_obj_t *track = make_clean_box(s_p6_group, sx, sy + 18, 88, 6);
-        lv_obj_set_style_radius(track, 3, 0);
+        lv_obj_t *track = make_clean_box(s_p6_group, sx, sy + 16, 88, 5);
+        lv_obj_set_style_radius(track, 2, 0);
         lv_obj_set_style_bg_color(track, lv_color_hex(COL_TRACK), 0);
         lv_obj_set_style_bg_opa(track, LV_OPA_COVER, 0);
 
-        s_p6_stat_bar[i] = make_clean_box(track, 0, 0, 44, 6);
-        lv_obj_set_style_radius(s_p6_stat_bar[i], 3, 0);
+        s_p6_stat_bar[i] = make_clean_box(track, 0, 0, 44, 5);
+        lv_obj_set_style_radius(s_p6_stat_bar[i], 2, 0);
         lv_obj_set_style_bg_color(s_p6_stat_bar[i], lv_color_hex(stat_cols[i]), 0);
         lv_obj_set_style_bg_opa(s_p6_stat_bar[i], LV_OPA_COVER, 0);
     }
-    s_p6_footer_box = make_clean_box(s_p6_group, 10, 78, 192, 24);
+    s_p6_footer_box = make_clean_box(s_p6_group, 10, 80, 192, 24);
     lv_obj_set_style_radius(s_p6_footer_box, 10, 0);
     lv_obj_set_style_bg_color(s_p6_footer_box, lv_color_hex(COL_SAGE_BG), 0);
     lv_obj_set_style_bg_opa(s_p6_footer_box, LV_OPA_COVER, 0);
@@ -460,11 +472,11 @@ static void create_journal_card(lv_obj_t *parent)
     s_p6_footer_lbl = make_label(s_p6_footer_box, "", &tarantula_font_14, COL_SAGE_TX);
     lv_obj_center(s_p6_footer_lbl);
 
-    /* 3-Spider Switch & Codex Group (48x48 colored-pencil egg / sling / adult portraits) */
+    /* 4-Spider Switch & Codex Group (4 compact cards side by side) */
     s_p7_group = make_clean_box(s_journal_card, 0, 38, 212, 112);
-    for (int i = 0; i < 3; ++i) {
-        s_p7_cards[i] = make_clean_box(s_p7_group, 10 + i * 65, 4, 60, 98);
-        lv_obj_set_style_radius(s_p7_cards[i], 10, 0);
+    for (int i = 0; i < TARANTULA_SLOT_COUNT; ++i) {
+        s_p7_cards[i] = make_clean_box(s_p7_group, 8 + i * 49, 4, 46, 98);
+        lv_obj_set_style_radius(s_p7_cards[i], 9, 0);
         lv_obj_set_style_bg_color(s_p7_cards[i], lv_color_hex(0xF8F3E8u), 0);
         lv_obj_set_style_bg_opa(s_p7_cards[i], LV_OPA_COVER, 0);
         lv_obj_set_style_border_width(s_p7_cards[i], 1, 0);
@@ -472,9 +484,10 @@ static void create_journal_card(lv_obj_t *parent)
 
         s_p7_portraits[i] = lv_image_create(s_p7_cards[i]);
         lv_image_set_src(s_p7_portraits[i], &asset_codex_sling);
-        lv_obj_align(s_p7_portraits[i], LV_ALIGN_TOP_MID, 0, 5);
+        lv_image_set_scale(s_p7_portraits[i], 208);
+        lv_obj_align(s_p7_portraits[i], LV_ALIGN_TOP_MID, 0, 4);
 
-        s_p7_qbadges[i] = make_clean_box(s_p7_cards[i], 11, 10, 38, 38);
+        s_p7_qbadges[i] = make_clean_box(s_p7_cards[i], 6, 10, 34, 34);
         lv_obj_add_flag(s_p7_qbadges[i], LV_OBJ_FLAG_HIDDEN);
 
         s_p7_name[i] = make_label(s_p7_cards[i], "", &tarantula_font_14, COL_INK);
@@ -642,10 +655,16 @@ void tarantula_ui_create(const tarantula_world_t *w, const tarantula_ui_state_t 
     s_away_lbl = make_label(s_away_pill, "", &tarantula_font_14, COL_INK);
     lv_obj_center(s_away_lbl);
 
-    /* Three layered colored-pencil spider sprites: outgoing dissolve + primary + crossfade */
+    /* Soft moss-plane shadow under airborne jumping-spider leaps */
+    s_jump_air_shadow = make_clean_box(s_scr, 98, 182, 44, 13);
+    lv_obj_set_style_radius(s_jump_air_shadow, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(s_jump_air_shadow, lv_color_hex(0x4E3A2Au), 0);
+    lv_obj_set_style_bg_opa(s_jump_air_shadow, LV_OPA_30, 0);
+    set_visible(s_jump_air_shadow, false);
+
+    /* Three layered 1:1 native true-3D spider sprites (zero 2D scale/rotation) */
     s_spider_prev_img = lv_image_create(s_scr);
     s_spider_a_img = lv_image_create(s_scr);
-    lv_image_set_antialias(s_spider_a_img, true);
     s_spider_b_img = lv_image_create(s_scr);
 
     s_feeder_img = lv_image_create(s_scr);
@@ -723,6 +742,37 @@ void tarantula_ui_create(const tarantula_world_t *w, const tarantula_ui_state_t 
     lv_obj_set_style_radius(s_bat_fill, 1, 0);
     lv_obj_set_style_bg_color(s_bat_fill, lv_color_hex(0x6CAE76u), 0);
     lv_obj_set_style_bg_opa(s_bat_fill, LV_OPA_COVER, 0);
+
+    /* Home-idle bottom triple frosted pills: Hunger, Humidity & Mood */
+    static const char *const home_stat_names[3] = { "饱食", "湿度", "心情" };
+    static const uint32_t home_stat_cols[3] = { COL_ACCENT, 0x5CA8A6u, 0xE47890u };
+    static const int home_stat_x[3] = { 12, 86, 160 };
+    for (int i = 0; i < 3; ++i) {
+        s_home_stat_pill[i] = make_clean_box(s_scr, home_stat_x[i], 278, 68, 26);
+        lv_obj_set_style_radius(s_home_stat_pill[i], 10, 0);
+        lv_obj_set_style_bg_color(s_home_stat_pill[i], lv_color_hex(0xFAF5E8u), 0);
+        lv_obj_set_style_bg_opa(s_home_stat_pill[i], LV_OPA_90, 0);
+        lv_obj_set_style_border_width(s_home_stat_pill[i], 1, 0);
+        lv_obj_set_style_border_color(s_home_stat_pill[i], lv_color_hex(0xDFD3C0u), 0);
+
+        lv_obj_t *nlbl = make_label(s_home_stat_pill[i], home_stat_names[i], &tarantula_font_14, COL_SOFT);
+        lv_obj_set_pos(nlbl, 5, 1);
+
+        s_home_stat_val[i] = make_label(s_home_stat_pill[i], "0%", &tarantula_font_14, COL_INK);
+        lv_obj_set_width(s_home_stat_val[i], 33);
+        lv_obj_set_style_text_align(s_home_stat_val[i], LV_TEXT_ALIGN_RIGHT, 0);
+        lv_obj_set_pos(s_home_stat_val[i], 30, 1);
+
+        lv_obj_t *htrack = make_clean_box(s_home_stat_pill[i], 6, 18, 56, 4);
+        lv_obj_set_style_radius(htrack, 2, 0);
+        lv_obj_set_style_bg_color(htrack, lv_color_hex(COL_TRACK), 0);
+        lv_obj_set_style_bg_opa(htrack, LV_OPA_COVER, 0);
+
+        s_home_stat_bar[i] = make_clean_box(htrack, 0, 0, 28, 4);
+        lv_obj_set_style_radius(s_home_stat_bar[i], 2, 0);
+        lv_obj_set_style_bg_color(s_home_stat_bar[i], lv_color_hex(home_stat_cols[i]), 0);
+        lv_obj_set_style_bg_opa(s_home_stat_bar[i], LV_OPA_COVER, 0);
+    }
 
     create_p1_layer(s_scr);
     create_hud_layer(s_scr);
@@ -1178,8 +1228,9 @@ static void render_spider_scene(const tarantula_world_t *w, const tarantula_ui_s
         lv_obj_set_pos(s_bg_img, bg_x, stage_y);
     }
 
-    /* Plush white colored-pencil silk carpet (expands visibly during silk-weaving & molting) */
+    /* Plush white colored-pencil silk carpet (tarantulas only — jumping spiders do not weave floor carpets) */
     bool show_silk = !hide_scene_actors &&
+                     (s->species != SPIDER_SPECIES_JUMPING) &&
                      (s->activity == ACT_MOLT_PREP_NEST || s->activity == ACT_MOLT_ON_BACK ||
                       s->activity == ACT_MOLT_REVEAL || s->activity == ACT_INTERACT_SILK ||
                       s->activity == ACT_FEED_EAT || s->silk >= 65u);
@@ -1236,52 +1287,50 @@ static void render_spider_scene(const tarantula_world_t *w, const tarantula_ui_s
                               (unsigned long)(rem / 60u), (unsigned long)(rem % 60u));
     }
 
-    /* Colored-pencil spider sprites with crisp 2.5D rotation & squash/stretch */
+    /* True-3D colored-pencil spider sprites rendered 1:1 natively (zero 2D scaling or rotation) */
     bool draw_spider = !hide_scene_actors && !is_egg && !p->hide_spider;
-    int32_t rot10 = (int32_t)lrintf(p->yaw_rad * (1800.0f / (float)M_PI));
-    rot10 %= 3600;
-    if (rot10 < 0) rot10 += 3600;
-    if (rot10 <= 3 || rot10 >= 3597) rot10 = 0;
+    bool show_jump_sh = draw_spider && (s->species == SPIDER_SPECIES_JUMPING) && (p->air_height > 2.0f);
+    set_visible(s_jump_air_shadow, show_jump_sh);
+    if (show_jump_sh) {
+        float hf = p->air_height / 36.0f;
+        if (hf > 1.0f) hf = 1.0f;
+        int sw = (int)(44.0f * (1.0f - 0.36f * hf));
+        int sh = (int)(13.0f * (1.0f - 0.34f * hf));
+        int sopa = (int)(76.0f * (1.0f - 0.50f * hf));
+        int gx = (int)lrintf(p->body_x) + px_shift;
+        int gy = (int)lrintf(p->body_y + p->air_height) + 12 + stage_y;
+        lv_obj_set_size(s_jump_air_shadow, sw, sh);
+        lv_obj_set_pos(s_jump_air_shadow, gx - sw / 2, gy - sh / 2);
+        lv_obj_set_style_bg_opa(s_jump_air_shadow, (lv_opa_t)sopa, 0);
+    }
 
-    float sq_x = (p->squash_x > 0.2f) ? p->squash_x : 1.0f;
-    float sq_y = (p->squash_y > 0.2f) ? p->squash_y : 1.0f;
-    uint32_t sx256 = (uint32_t)lrintf(sq_x * 256.0f);
-    uint32_t sy256 = (uint32_t)lrintf(sq_y * 256.0f);
-    if (sx256 >= 254u && sx256 <= 258u) sx256 = 256u;
-    if (sy256 >= 254u && sy256 <= 258u) sy256 = 256u;
+    const sp3d_frame_t *fa = draw_spider ? sp3d_frame_for_slot(s, p->anim_frame_a) : NULL;
+    const sp3d_frame_t *fb = draw_spider ? sp3d_frame_for_slot(s, p->anim_frame_b) : NULL;
+    bool show_b = draw_spider && (p->anim_mix_opa > 8u) && (fa != fb);
 
-    bool allow_crossfade = (rot10 == 0 && sx256 == 256u && sy256 == 256u);
     set_visible(s_spider_a_img, draw_spider);
-    set_visible(s_spider_b_img, draw_spider && allow_crossfade && p->anim_mix_opa > 8u);
+    set_visible(s_spider_b_img, show_b);
     set_visible(s_spider_prev_img, draw_spider && p->transition_opa > 8u);
 
     if (draw_spider) {
-        const lv_image_dsc_t *src_a = spider_frame_src(s, p->use_molt_sprites, p->anim_frame_a);
-        const lv_image_dsc_t *src_b = spider_frame_src(s, p->use_molt_sprites, p->anim_frame_b);
-        int sx_a = (int)p->body_x - (int)(src_a->header.w / 2) + px_shift;
-        int sy_a = (int)p->body_y - (int)(src_a->header.h / 2) + stage_y;
-
+        int bx = (int)lrintf(p->body_x) + px_shift;
+        int by = (int)lrintf(p->body_y) + stage_y;
         uint8_t in_alpha = (uint8_t)(255u - p->transition_opa);
+
         if (p->transition_opa > 8u) {
-            const lv_image_dsc_t *src_prev = spider_frame_src(s, p->prev_molt_sprites, p->prev_frame);
-            int sx_p = (int)p->body_x - (int)(src_prev->header.w / 2) + px_shift;
-            int sy_p = (int)p->body_y - (int)(src_prev->header.h / 2) + stage_y;
-            set_img_src_cached(s_spider_prev_img, src_prev, &s_last_sp_prev);
-            lv_obj_set_pos(s_spider_prev_img, sx_p, sy_p);
+            const sp3d_frame_t *fp = sp3d_frame_for_slot(s, p->prev_frame);
+            set_img_src_cached(s_spider_prev_img, fp->dsc, &s_last_sp_prev);
+            lv_obj_set_pos(s_spider_prev_img, bx + fp->ofs_x, by + fp->ofs_y);
             lv_obj_set_style_image_opa(s_spider_prev_img, (lv_opa_t)p->transition_opa, 0);
         }
 
-        set_img_src_cached(s_spider_a_img, src_a, &s_last_sp_a);
-        lv_image_set_pivot(s_spider_a_img, src_a->header.w / 2, src_a->header.h / 2);
-        lv_image_set_rotation(s_spider_a_img, rot10);
-        lv_image_set_scale_x(s_spider_a_img, sx256);
-        lv_image_set_scale_y(s_spider_a_img, sy256);
-        lv_obj_set_pos(s_spider_a_img, sx_a, sy_a);
+        set_img_src_cached(s_spider_a_img, fa->dsc, &s_last_sp_a);
+        lv_obj_set_pos(s_spider_a_img, bx + fa->ofs_x, by + fa->ofs_y);
         lv_obj_set_style_image_opa(s_spider_a_img, (lv_opa_t)in_alpha, 0);
 
-        if (allow_crossfade && p->anim_mix_opa > 8u) {
-            set_img_src_cached(s_spider_b_img, src_b, &s_last_sp_b);
-            lv_obj_set_pos(s_spider_b_img, sx_a, sy_a);
+        if (show_b) {
+            set_img_src_cached(s_spider_b_img, fb->dsc, &s_last_sp_b);
+            lv_obj_set_pos(s_spider_b_img, bx + fb->ofs_x, by + fb->ofs_y);
             uint8_t mix_eff = (uint8_t)(((uint32_t)p->anim_mix_opa * (uint32_t)in_alpha) / 255u);
             lv_obj_set_style_image_opa(s_spider_b_img, (lv_opa_t)mix_eff, 0);
         }
@@ -1389,16 +1438,40 @@ void tarantula_ui_render(const tarantula_world_t *w, const tarantula_ui_state_t 
         set_visible(s_bat_fill, false);
     }
 
-    /* P1 Starter Select (V8 circular silk egg medallions) */
+    /* Home-idle bottom triple frosted status pills (Hunger, Humidity & Mood) */
+    const spider_slot_t *active_s = &w->slots[w->active_slot];
+    bool show_home_stats = (ui->page == PAGE_HOME_IDLE) &&
+                           (active_s->stage != STAGE_EGG) &&
+                           (active_s->activity != ACT_MOLT_REVEAL);
+    for (int i = 0; i < 3; ++i) {
+        set_visible(s_home_stat_pill[i], show_home_stats);
+        if (show_home_stats) {
+            uint8_t val = (i == 0) ? active_s->hunger
+                        : ((i == 1) ? active_s->humidity : active_s->mood);
+            uint32_t col = (i == 0)
+                         ? ((val < 30u) ? 0xD45A4Au : COL_ACCENT)
+                         : ((i == 1) ? ((val < 35u) ? 0xD69A42u : 0x5CA8A6u)
+                                     : ((val < 40u) ? 0xB87C8Au : 0xE47890u));
+            lv_label_set_text_fmt(s_home_stat_val[i], "%u%%", (unsigned)val);
+            int bw = (56 * (int)val + 50) / 100;
+            if (val > 0u && bw < 3) bw = 3;
+            if (bw > 56) bw = 56;
+            set_visible(s_home_stat_bar[i], val > 0u);
+            lv_obj_set_width(s_home_stat_bar[i], bw);
+            lv_obj_set_style_bg_color(s_home_stat_bar[i], lv_color_hex(col), 0);
+        }
+    }
+
+    /* P1 Starter Select (2x2 circular silk egg medallions) */
     set_visible(s_p1_layer, ui->page == PAGE_STARTER_SELECT);
     if (ui->page == PAGE_STARTER_SELECT) {
-        static const int cx_pos[3] = { 44, 120, 196 };
-        for (int i = 0; i < 3; ++i) {
+        static const int cx_pos[TARANTULA_SLOT_COUNT] = { 66, 174, 66, 174 };
+        static const int cy_pos[TARANTULA_SLOT_COUNT] = { 104, 104, 200, 200 };
+        for (int i = 0; i < TARANTULA_SLOT_COUNT; ++i) {
             bool act = (i == ui->starter_idx);
-            int d = act ? 74 : 64;
-            int ry = act ? 82 : 88;
+            int d = act ? 58 : 50;
             lv_obj_set_size(s_p1_rings[i], d, d);
-            lv_obj_set_pos(s_p1_rings[i], cx_pos[i] - d / 2, ry);
+            lv_obj_set_pos(s_p1_rings[i], cx_pos[i] - d / 2, cy_pos[i] - d / 2);
             lv_obj_set_style_border_color(s_p1_rings[i], lv_color_hex(act ? COL_ACCENT : 0xE6DAC8u), 0);
             lv_obj_set_style_border_width(s_p1_rings[i], act ? 3 : 1, 0);
             lv_obj_center(s_p1_eggs[i]);
@@ -1447,19 +1520,20 @@ void tarantula_ui_render(const tarantula_world_t *w, const tarantula_ui_state_t 
         }
     }
 
-    /* Standalone 3-Spider Switch Card, Relics Card (4 subpages), & Journal Card (2 tabs) */
+    /* Standalone 4-Spider Switch Card, Relics Card (8 subpages), & Journal Card (2 tabs) */
     set_visible(s_journal_card, in_switch || in_relics || in_journal);
     if (in_switch || in_relics || in_journal) {
         lv_obj_set_y(s_journal_card, 152 + (int)s_card_slide_y);
-        int dot_cnt = in_switch ? 0 : (in_relics ? 4 : 2);
-        int dot_x0 = in_relics ? 84 : 96;
+        int dot_cnt = in_switch ? 0 : (in_relics ? 8 : 2);
+        int dot_step = in_relics ? 9 : 12;
+        int dot_x0 = (dot_cnt > 0) ? ((212 - (dot_cnt - 1) * dot_step - 5) / 2) : 96;
         int active_dot = in_relics ? (int)ui->treasure_page
                                    : ((ui->page == PAGE_JOURNAL_SETTINGS) ? 1 : 0);
-        for (int i = 0; i < 4; ++i) {
+        for (int i = 0; i < 8; ++i) {
             bool show_dot = (i < dot_cnt);
             set_visible(s_journal_dots[i], show_dot);
             if (show_dot) {
-                lv_obj_set_pos(s_journal_dots[i], dot_x0 + i * 12, 7);
+                lv_obj_set_pos(s_journal_dots[i], dot_x0 + i * dot_step, 7);
                 lv_obj_set_style_bg_color(s_journal_dots[i],
                     lv_color_hex(i == active_dot ? COL_ACCENT : 0xD0C4B4u), 0);
             }
@@ -1471,27 +1545,35 @@ void tarantula_ui_render(const tarantula_world_t *w, const tarantula_ui_state_t 
 
         const spider_slot_t *s = &w->slots[w->active_slot];
         if (ui->page == PAGE_JOURNAL_STATUS) {
-            const char *sp = s->revealed ? tarantula_species_meta((spider_species_t)s->species)->name : "幼蛛";
-            lv_label_set_text_fmt(s_journal_title, "%s · %s", tarantula_habitat_name(w->active_slot), sp);
+            if (s->revealed) {
+                lv_label_set_text(s_journal_title, tarantula_species_meta((spider_species_t)s->species)->name);
+            } else {
+                lv_label_set_text_fmt(s_journal_title, "%s · 幼蛛", tarantula_habitat_name(w->active_slot));
+            }
             if (s->stage >= STAGE_ADULT) {
                 lv_label_set_text(s_journal_badge_lbl, "已成年");
             } else {
                 lv_label_set_text_fmt(s_journal_badge_lbl, "蜕皮 %u/3", (unsigned)s->molt_count);
             }
-            uint8_t molt_pct = (s->stage >= STAGE_ADULT) ? 100u : (uint8_t)((s->molt_count * 100u) / 3u);
-            uint8_t vals[4] = {
+            uint8_t grow_pct = (s->stage >= STAGE_ADULT) ? 100u : s->molt_progress;
+            uint8_t vals[6] = {
                 s->hunger,
                 s->humidity,
+                s->mood,
                 s->silk,
-                molt_pct,
+                grow_pct,
+                100u,
             };
-            for (int i = 0; i < 4; ++i) {
-                if (i == 3) {
+            for (int i = 0; i < 6; ++i) {
+                if (i == 4) {
                     if (s->stage >= STAGE_ADULT) {
                         lv_label_set_text(s_p6_stat_val[i], "已满");
                     } else {
-                        lv_label_set_text_fmt(s_p6_stat_val[i], "%u/3", (unsigned)s->molt_count);
+                        lv_label_set_text_fmt(s_p6_stat_val[i], "%u%%", (unsigned)grow_pct);
                     }
+                } else if (i == 5) {
+                    lv_label_set_text(s_p6_stat_val[i],
+                        tarantula_personality_name((spider_personality_t)s->personality));
                 } else {
                     lv_label_set_text_fmt(s_p6_stat_val[i], "%u%%", (unsigned)vals[i]);
                 }
@@ -1516,10 +1598,12 @@ void tarantula_ui_render(const tarantula_world_t *w, const tarantula_ui_state_t 
                 lv_label_set_text(s_p6_footer_lbl, "远行忙碌中 · 短按返回");
             }
         } else if (in_switch) {
-            static const char *const nest_short[TARANTULA_SLOT_COUNT] = { "树冠窝", "树洞窝", "丝谷窝" };
-            lv_label_set_text(s_journal_title, "三蛛栖位切换");
-            lv_label_set_text_fmt(s_journal_badge_lbl, "成体 %u/3", (unsigned)tarantula_revealed_species_count(w));
-            for (int i = 0; i < 3; ++i) {
+            static const char *const nest_short[TARANTULA_SLOT_COUNT] = { "树冠窝", "树洞窝", "丝谷窝", "蕨叶窝" };
+            lv_label_set_text(s_journal_title, "四蛛栖位切换");
+            lv_label_set_text_fmt(s_journal_badge_lbl, "成体 %u/%u",
+                                  (unsigned)tarantula_revealed_species_count(w),
+                                  (unsigned)TARANTULA_SLOT_COUNT);
+            for (int i = 0; i < TARANTULA_SLOT_COUNT; ++i) {
                 const spider_slot_t *sl = &w->slots[i];
                 bool sel = (i == ui->codex_cursor);
                 lv_obj_set_style_border_color(s_p7_cards[i],
@@ -1540,7 +1624,8 @@ void tarantula_ui_render(const tarantula_world_t *w, const tarantula_ui_state_t 
 
                 if (sl->revealed) {
                     const char *short_nm = (sl->species == SPIDER_SPECIES_PINKTOE) ? "粉趾"
-                                         : (sl->species == SPIDER_SPECIES_REDKNEE) ? "红膝" : "绿瓶蓝";
+                                         : (sl->species == SPIDER_SPECIES_REDKNEE) ? "红膝"
+                                         : (sl->species == SPIDER_SPECIES_JUMPING) ? "黑跳蛛" : "绿瓶蓝";
                     lv_label_set_text(s_p7_name[i], short_nm);
                 } else {
                     lv_label_set_text(s_p7_name[i], nest_short[i]);
@@ -1567,10 +1652,10 @@ void tarantula_ui_render(const tarantula_world_t *w, const tarantula_ui_state_t 
             lv_label_set_text_fmt(s_journal_title, "遗物珍藏 %u/%u",
                                   (unsigned)tarantula_owned_treasure_count(w),
                                   (unsigned)TARANTULA_TREASURE_COUNT);
-            lv_label_set_text_fmt(s_journal_badge_lbl, "%u/4页", (unsigned)(ui->treasure_page + 1u));
+            lv_label_set_text_fmt(s_journal_badge_lbl, "%u/8页", (unsigned)(ui->treasure_page + 1u));
             for (int i = 0; i < 6; ++i) {
                 uint8_t tid = (uint8_t)(ui->treasure_page * 6u + (uint8_t)i);
-                bool owned = (w->owned_treasures_mask & (1u << tid)) != 0u;
+                bool owned = (w->owned_treasures_mask & (UINT64_C(1) << tid)) != 0u;
                 bool placed = (s->ornament_id == (int8_t)tid);
                 bool sel = (i == ui->treasure_cursor);
                 lv_obj_set_style_border_color(s_p8_cells[i], lv_color_hex(sel ? COL_ACCENT : (owned ? COL_SAGE : COL_BORDER)), 0);

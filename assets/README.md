@@ -19,8 +19,8 @@ Store reusable font files and generated font sources in `fonts/`.
 
 | File | Metrics and format | Source, license, and generation |
 | --- | --- | --- |
-| `fonts/tarantula_font_14.c` | 12 px raster (`line_height = 16`), 643 glyphs, PLAIN 4 bpp, 40.3 KB Flash | Generated via `python tools/gen_tarantula_fonts.py` from Noto Sans CJK SC Regular (SIL Open Font License 1.1); covers ASCII `0x20-0x7E` plus all non-ASCII strings scanned from `main/` (`FORMAT0_TINY` + `SPARSE_TINY`). |
-| `fonts/tarantula_font_18.c` | 16 px raster (`line_height = 20`), 643 glyphs, PLAIN 4 bpp, 69.8 KB Flash | Generated via `python tools/gen_tarantula_fonts.py` from Noto Sans CJK SC Regular (SIL Open Font License 1.1); covers ASCII `0x20-0x7E` plus all non-ASCII strings scanned from `main/` (`FORMAT0_TINY` + `SPARSE_TINY`). |
+| `fonts/tarantula_font_14.c` | 12 px raster (`line_height = 16`), 705 glyphs, PLAIN 4 bpp, 44.7 KB Flash | Generated via `python tools/gen_tarantula_fonts.py` from Noto Sans CJK SC Regular (SIL Open Font License 1.1); covers ASCII `0x20-0x7E` plus all non-ASCII strings scanned from `main/` (`FORMAT0_TINY` + `SPARSE_TINY`). |
+| `fonts/tarantula_font_18.c` | 16 px raster (`line_height = 20`), 705 glyphs, PLAIN 4 bpp, 77.3 KB Flash | Generated via `python tools/gen_tarantula_fonts.py` from Noto Sans CJK SC Regular (SIL Open Font License 1.1); covers ASCII `0x20-0x7E` plus all non-ASCII strings scanned from `main/` (`FORMAT0_TINY` + `SPARSE_TINY`). |
 
 ## Images
 
@@ -32,7 +32,9 @@ Store reusable source images and generated display assets in `images/`.
 | [`images/readme-hardware-specs.png`](images/readme-hardware-specs.png) | 2172 × 724, PNG RGBA | Optional technical infographic retained as a reference asset; it is no longer used as the homepage hero. Generated for this repository with the built-in image generation tool on 2026-09-17; the six labels and values were checked against the documented hardware contract. |
 | [`images/logo-wordmark.png`](images/logo-wordmark.png) | 1648 × 336, PNG RGBA | Transparent black wordmark extracted from the repository's original `images/logo.png`; embedded in both project README files for light backgrounds. |
 | [`images/logo-wordmark-dark.png`](images/logo-wordmark-dark.png) | 1648 × 336, PNG RGBA | White version of the extracted wordmark, used by the README `<picture>` element when GitHub is in dark mode. |
-| `images/tarantula/*.png` | 13 PNG masters (896 × 1200 habitats, 1024 × 1024 isolated spiders/molt, 1200 × 896 collectibles, extracted exuvia/egg/prey props) | Hand-drawn colored-pencil master artwork generated with the built-in image generation tool for the Tarantula Velvet Den application; converted by `python tools/gen_tarantula_assets.py` into `main/tarantula_assets_*.c` (`RGB565` backgrounds and `RGB565A8` mesh-warped animation frames and icons). |
+| `images/tarantula/*.png` | 15 PNG masters (896 × 1200 habitats, 1024 × 1024 isolated spiders/molt, 1200 × 896 collectibles, extracted exuvia/egg/prey props) | Hand-drawn colored-pencil master artwork generated with the built-in image generation tool for the Tarantula Velvet Den application; converted by `python tools/gen_tarantula_assets.py` into `main/tarantula_assets_{bg,sprites,icons}.c` (`RGB565` habitats and `RGB565A8` props, sky sprites, codex portraits, and icons). |
+| `main/tarantula_assets_sp3d.c` | 8 morphology banks × 28 tight-cropped `RGB565A8` frames (~4.30 MB Flash, 0 extra SRAM) | Baked by `python tools/gen_sp3d_assets.py` (`build_tarantula_pencil_rig` / `render_tarantula_pencil_3d` colored-pencil 3D skeletal IK rig for the 7 tarantula banks matching the hand-drawn colored-pencil masters, and `build_jumping_spider_rig_v4` / `render_spider_3d_v4` unchanged for the Black Velvet Jumping Spider bank). Frames are drawn 1:1 natively without 2D bitmap scaling or rotation. |
+| `images/tarantula/rig_<species>.json` | Optional experimental 2D cut-out rig in illustration pixels (body polygons, limb centrelines with joint radii, z order) | Retained for `tools/gen_cutout_assets.py`; not used by the active `tools/gen_sp3d_assets.py` firmware bake. |
 
 - Use descriptive names and document dimensions, pixel format, conversion steps, and destination.
 - Prefer formats suitable for the 240 × 320 RGB565 display and account for Flash and internal RAM.

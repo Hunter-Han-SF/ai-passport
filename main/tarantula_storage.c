@@ -28,11 +28,11 @@ esp_err_t tarantula_storage_init(void)
     return ESP_OK;
 }
 
-static bool read_blob(nvs_handle_t h, const char *key, tarantula_save_blob_t *out)
+static size_t read_blob_raw(nvs_handle_t h, const char *key, void *out, size_t max_len)
 {
-    size_t len = sizeof(*out);
+    size_t len = max_len;
     esp_err_t err = nvs_get_blob(h, key, out, &len);
-    return err == ESP_OK && len == sizeof(*out);
+    return (err == ESP_OK) ? len : 0u;
 }
 
 bool tarantula_storage_load(tarantula_world_t *out_world)
@@ -41,13 +41,13 @@ bool tarantula_storage_load(tarantula_world_t *out_world)
     nvs_handle_t h;
     if (nvs_open(NVS_NS, NVS_READONLY, &h) != ESP_OK) return false;
 
-    tarantula_save_blob_t *a = calloc(1, sizeof(tarantula_save_blob_t));
-    tarantula_save_blob_t *b = calloc(1, sizeof(tarantula_save_blob_t));
+    uint8_t *a = calloc(1, sizeof(tarantula_save_blob_t));
+    uint8_t *b = calloc(1, sizeof(tarantula_save_blob_t));
     bool ok = false;
     if (a && b) {
-        bool ok_a = read_blob(h, KEY_SLOT_A, a);
-        bool ok_b = read_blob(h, KEY_SLOT_B, b);
-        ok = tarantula_save_select_best(a, ok_a, b, ok_b, out_world);
+        size_t len_a = read_blob_raw(h, KEY_SLOT_A, a, sizeof(tarantula_save_blob_t));
+        size_t len_b = read_blob_raw(h, KEY_SLOT_B, b, sizeof(tarantula_save_blob_t));
+        ok = tarantula_save_select_best_raw(a, len_a, b, len_b, out_world);
     }
     free(a);
     free(b);

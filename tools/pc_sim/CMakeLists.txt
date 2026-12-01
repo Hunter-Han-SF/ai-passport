@@ -18,6 +18,7 @@ add_executable(tarantula_sim WIN32
     "${REPO_ROOT}/main/tarantula_ui.c"
     "${REPO_ROOT}/main/tarantula_assets_bg.c"
     "${REPO_ROOT}/main/tarantula_assets_sprites.c"
+    "${REPO_ROOT}/main/tarantula_assets_sp3d.c"
     "${REPO_ROOT}/main/tarantula_assets_icons.c"
     "${REPO_ROOT}/assets/fonts/tarantula_font_14.c"
     "${REPO_ROOT}/assets/fonts/tarantula_font_18.c"

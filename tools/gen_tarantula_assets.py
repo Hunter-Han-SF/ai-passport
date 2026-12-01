@@ -22,7 +22,7 @@ OUTLINE_W = 22
 C_INK = (74, 54, 42, 255)
 TARGET_PAPER = np.array([248.0, 242.0, 230.0], dtype=np.float32)
 
-SPIDER_POSE_COUNT = 12
+SPIDER_POSE_COUNT = 28
 MOLT_POSE_COUNT = 3
 
 
@@ -73,8 +73,12 @@ def normalize_paper_bg(im: Image.Image, target_w: int, target_h: int) -> Image.I
 
 def extract_on_white(im: Image.Image, pad_frac: float = 0.11,
                      t_low: float = 9.0, t_high: float = 34.0,
-                     pocket_thresh: float = 16.0) -> Image.Image:
-    """Halo-free alpha matting + RGB color decontamination from solid white background."""
+                     pocket_thresh: float = 16.0, crop: bool = True) -> Image.Image:
+    """Halo-free alpha matting + RGB color decontamination from solid white background.
+
+    With crop=False the full-size canvas is returned, so source pixel coordinates stay valid
+    (used by the cut-out rig baker, which records its rig in illustration coordinates).
+    """
     rgb = np.array(im.convert("RGB"), dtype=np.float32)
     h, w, _ = rgb.shape
     border = np.concatenate([
@@ -151,6 +155,8 @@ def extract_on_white(im: Image.Image, pad_frac: float = 0.11,
     decon = np.clip(decon, 0.0, 255.0)
     rgba = np.dstack([decon.astype(np.uint8), np.clip(alpha * 255.0, 0, 255).astype(np.uint8)])
     out = Image.fromarray(rgba, "RGBA")
+    if not crop:
+        return out
 
     # Tight auto-crop with requested margin for limb deformation
     bbox = out.getchannel("A").point(lambda v: 255 if v > 18 else 0).getbbox()
@@ -330,6 +336,134 @@ def build_spider_12_frames(master_rgba: Image.Image, target_w: int, target_h: in
         with_edge_guard(fn_shy_curl),              # F9: deep shy ball tuck
         with_edge_guard(fn_silk_wag_left),         # F10: spinneret abdomen swing upper-left
         with_edge_guard(fn_silk_wag_right),        # F11: spinneret abdomen swing lower-right
+    ]
+
+    for fn in warp_specs:
+        w_im = mesh_warp_rgba(base, fn, grid_n=14)
+        frames.append(resize_clean_rgba(w_im, (target_w, target_h)))
+    return frames
+
+
+def build_jumping_12_frames(master_rgba: Image.Image, target_w: int, target_h: int) -> list[Image.Image]:
+    """Bake 12 bespoke jumping-spider frames with strict eye-lock & cute mitten/hop anatomy."""
+    base = resize_clean_rgba(master_rgba, (512, 512))
+    frames: list[Image.Image] = []
+
+    def with_edge_guard(fn):
+        def wrapped(u: float, v: float):
+            guard = 1.0 - smoothstep(0.84, 0.98, max(abs(u), abs(v)))
+            dx, dy = fn(u, v)
+            return dx * guard, dy * guard
+        return wrapped
+
+    def face_lock(u: float, v: float) -> float:
+        # Protect starry eyes, emerald chelicerae & rosy cheeks near (-0.10, -0.04)
+        d2 = ((u + 0.10) / 0.34) ** 2 + ((v + 0.04) / 0.25) ** 2
+        return 1.0 - 0.94 * math.exp(-d2)
+
+    def abd_weight(u: float, v: float) -> float:
+        d2 = ((u - 0.34) / 0.34) ** 2 + ((v + 0.22) / 0.32) ** 2
+        return math.exp(-d2) * face_lock(u, v)
+
+    def legs_weight(u: float, v: float) -> float:
+        w_left = math.exp(-(((u + 0.56) / 0.28) ** 2 + ((v - 0.30) / 0.36) ** 2))
+        w_right = math.exp(-(((u - 0.44) / 0.34) ** 2 + ((v - 0.32) / 0.38) ** 2))
+        return min(1.0, w_left + w_right) * face_lock(u, v)
+
+    def mitten_left(u: float, v: float) -> float:
+        return math.exp(-(((u + 0.24) / 0.18) ** 2 + ((v - 0.26) / 0.20) ** 2)) * face_lock(u, v)
+
+    def mitten_right(u: float, v: float) -> float:
+        return math.exp(-(((u + 0.00) / 0.18) ** 2 + ((v - 0.28) / 0.20) ** 2)) * face_lock(u, v)
+
+    def fn_neutral(u: float, v: float):
+        return 0.0, 0.0
+
+    def fn_breath(u: float, v: float):
+        aw = abd_weight(u, v)
+        mw = min(1.0, mitten_left(u, v) + mitten_right(u, v))
+        return (u - 0.34) * 0.06 * aw, (v + 0.22) * 0.06 * aw - 0.04 * mw
+
+    def fn_curious_perk(u: float, v: float):
+        # Whole cute head perches slightly taller, abdomen tucks softly
+        head = math.exp(-(((u + 0.10) / 0.42) ** 2 + ((v + 0.04) / 0.34) ** 2))
+        aw = abd_weight(u, v)
+        return -0.02 * head, -0.055 * head + 0.045 * aw
+
+    def fn_crouch(u: float, v: float):
+        # Pre-jump spring coil: legs brace outward/down, body compresses low
+        lw = legs_weight(u, v)
+        aw = abd_weight(u, v)
+        dx = (0.11 if u > -0.05 else -0.11) * lw
+        dy = 0.07 * lw + 0.09 * aw
+        return dx, dy
+
+    def fn_air_leap(u: float, v: float):
+        # Airborne pounce: front mittens & left forelegs reach forward-up, rear legs trail down-back
+        ml = mitten_left(u, v)
+        mr = mitten_right(u, v)
+        front_l = math.exp(-(((u + 0.56) / 0.26) ** 2 + ((v - 0.22) / 0.32) ** 2)) * face_lock(u, v)
+        rear_r = math.exp(-(((u - 0.48) / 0.32) ** 2 + ((v - 0.34) / 0.36) ** 2)) * face_lock(u, v)
+        dx = -0.12 * front_l - 0.08 * (ml + mr) + 0.14 * rear_r
+        dy = -0.15 * front_l - 0.12 * (ml + mr) + 0.12 * rear_r
+        return dx, dy
+
+    def fn_land_cushion(u: float, v: float):
+        # Soft chubby touchdown squash with splayed legs
+        lw = legs_weight(u, v)
+        aw = abd_weight(u, v)
+        dx = (0.14 if u > -0.05 else -0.14) * lw + 0.05 * aw
+        dy = 0.06 * lw + 0.07 * aw
+        return dx, dy
+
+    def fn_scurry_step(u: float, v: float):
+        w_l = math.exp(-(((u + 0.56) / 0.28) ** 2 + ((v - 0.30) / 0.36) ** 2)) * face_lock(u, v)
+        w_r = math.exp(-(((u - 0.44) / 0.34) ** 2 + ((v - 0.32) / 0.38) ** 2)) * face_lock(u, v)
+        return -0.05 * w_l + 0.05 * w_r, -0.10 * w_l + 0.06 * w_r
+
+    def fn_wave_left(u: float, v: float):
+        # Cute left mitten + left foreleg wave up enthusiastically!
+        ml = mitten_left(u, v)
+        fl = math.exp(-(((u + 0.52) / 0.24) ** 2 + ((v - 0.24) / 0.28) ** 2)) * face_lock(u, v)
+        return 0.06 * ml - 0.06 * fl, -0.16 * ml - 0.18 * fl
+
+    def fn_wave_right(u: float, v: float):
+        # Cute right mitten + right foreleg wave up enthusiastically!
+        mr = mitten_right(u, v)
+        fr = math.exp(-(((u - 0.34) / 0.24) ** 2 + ((v - 0.28) / 0.28) ** 2)) * face_lock(u, v)
+        return -0.06 * mr + 0.04 * fr, -0.16 * mr - 0.17 * fr
+
+    def fn_shy_coalball(u: float, v: float):
+        # Pull short legs neatly inward & tuck mittens up toward cheeks
+        lw = legs_weight(u, v)
+        mw = min(1.0, mitten_left(u, v) + mitten_right(u, v))
+        dx = (-0.22 * (u + 0.05)) * lw
+        dy = (-0.18 * (v - 0.06)) * lw - 0.09 * mw
+        return dx, dy
+
+    def fn_wiggle_left(u: float, v: float):
+        # Classic jumping-spider pre-pounce butt wiggle left while eyes lock steady
+        aw = abd_weight(u, v)
+        return -0.16 * aw, -0.09 * aw
+
+    def fn_wiggle_right(u: float, v: float):
+        # Classic jumping-spider pre-pounce butt wiggle right while eyes lock steady
+        aw = abd_weight(u, v)
+        return 0.14 * aw, 0.12 * aw
+
+    warp_specs = [
+        fn_neutral,                     # F0: crisp neutral
+        with_edge_guard(fn_breath),     # F1: fluffy breath
+        with_edge_guard(fn_curious_perk),  # F2: curious alert perk
+        with_edge_guard(fn_crouch),     # F3: pre-jump crouch
+        with_edge_guard(fn_air_leap),   # F4: airborne pounce leap
+        with_edge_guard(fn_land_cushion),  # F5: landing cushion bounce
+        with_edge_guard(fn_scurry_step),   # F6: quick scurry step
+        with_edge_guard(fn_wave_left),  # F7: left mitten wave
+        with_edge_guard(fn_wave_right), # F8: right mitten wave
+        with_edge_guard(fn_shy_coalball),  # F9: shy coal-ball tuck
+        with_edge_guard(fn_wiggle_left),   # F10: pre-pounce butt wiggle left
+        with_edge_guard(fn_wiggle_right),  # F11: pre-pounce butt wiggle right
     ]
 
     for fn in warp_specs:
@@ -976,6 +1110,187 @@ def build_common_treasure_icon(idx: int, target_px: int = 34) -> Image.Image:
     return resize_clean_rgba(out, (target_px, target_px))
 
 
+def build_expansion_treasure_icon(idx: int, target_px: int = 34) -> Image.Image:
+    """Hand-crafted V8 colored-pencil icons for habitat expansion relics 24..47."""
+    fill = new_canvas()
+    d = ImageDraw.Draw(fill)
+    if idx == 24:  # 凤梨花萼 (bromeliad crimson-pink rosette + sage center)
+        for deg in (-60, -20, 20, 60, 140, -140):
+            rad = math.radians(deg)
+            tip = (256 + math.sin(rad) * 160, 272 - math.cos(rad) * 160)
+            pm = new_mask()
+            perp = (-math.cos(rad) * 44, -math.sin(rad) * 44)
+            mid = (256 + math.sin(rad) * 84, 272 - math.cos(rad) * 84)
+            ImageDraw.Draw(pm).polygon([
+                (256, 296),
+                (mid[0] + perp[0], mid[1] + perp[1]),
+                tip,
+                (mid[0] - perp[0], mid[1] - perp[1]),
+            ], fill=255)
+            fill = paint_3tone(fill, pm, (238, 126, 154), (178, 72, 104), shadow_shift=(8, 16), hl_alpha=140)
+        fill = ell_3tone(fill, [198, 226, 314, 326], (142, 194, 118), (88, 140, 74), shadow_shift=(6, 12), hl_alpha=135)
+    elif idx == 25:  # 气生兰根 (curling silvery-green orchid aerial roots + tiny blossom bud)
+        poly_capsule(d, [(256, 148), (192, 232), (168, 324), (210, 396)], 18, (144, 188, 134, 255))
+        poly_capsule(d, [(256, 152), (318, 240), (344, 336), (298, 404)], 16, (124, 172, 118, 255))
+        poly_capsule(d, [(256, 158), (242, 266), (266, 366)], 15, (164, 206, 152, 255))
+        fill = ell_3tone(fill, [194, 96, 318, 198], (236, 164, 204), (176, 102, 152), shadow_shift=(8, 16), hl_alpha=165)
+    elif idx == 26:  # 雨林藤环 (mossy rainforest liana wreath + leaf)
+        m = new_mask()
+        md = ImageDraw.Draw(m)
+        md.ellipse([104, 108, 408, 412], fill=255)
+        md.ellipse([172, 176, 340, 344], fill=0)
+        fill = paint_3tone(fill, m, (126, 178, 108), (78, 126, 68), shadow_shift=(10, 22), hl_alpha=125)
+        fill = ell_3tone(fill, [296, 86, 402, 176], (152, 206, 120), (96, 148, 78), shadow_shift=(6, 12), hl_alpha=140)
+    elif idx == 27:  # 紫霞蝶翼 (iridescent violet-lavender butterfly wing)
+        wm = new_mask()
+        ImageDraw.Draw(wm).polygon([(142, 346), (124, 144), (272, 102), (398, 186), (376, 316), (244, 386)], fill=255)
+        fill = paint_3tone(fill, wm, (186, 134, 232), (114, 72, 168), shadow_shift=(10, 22), hl_alpha=185)
+        bd = ImageDraw.Draw(fill)
+        bd.ellipse([282, 176, 336, 230], fill=(246, 224, 255, 220))
+        bd.ellipse([236, 268, 276, 308], fill=(246, 224, 255, 200))
+    elif idx == 28:  # 树蛙露杯 (curled emerald leaf cup + cyan dewdrop)
+        lm = new_mask()
+        ImageDraw.Draw(lm).pieslice([98, 152, 414, 418], 10, 170, fill=255)
+        fill = paint_3tone(fill, lm, (108, 188, 138), (64, 136, 94), shadow_shift=(10, 20), hl_alpha=130)
+        fill = ell_3tone(fill, [186, 126, 326, 274], (124, 226, 244), (62, 168, 202), shadow_shift=(8, 18),
+                         hl_box=[210, 148, 258, 194], hl_alpha=235)
+    elif idx == 29:  # 绯羽冠冕 (3-plume rose-coral feather crown + gold band)
+        for dx, dy, c_hi, c_lo in [(-82, 26, (242, 136, 166), (186, 78, 114)),
+                                   (0, -18, (252, 168, 188), (204, 96, 130)),
+                                   (82, 26, (242, 136, 166), (186, 78, 114))]:
+            fill = ell_3tone(fill, [202 + dx, 112 + dy, 310 + dx, 336 + dy], c_hi, c_lo, shadow_shift=(8, 16), hl_alpha=155)
+        bm = new_mask()
+        ImageDraw.Draw(bm).rounded_rectangle([122, 294, 390, 386], radius=28, fill=255)
+        fill = paint_3tone(fill, bm, (248, 208, 92), (194, 142, 42), shadow_shift=(8, 18), hl_alpha=185)
+    elif idx == 30:  # 红陶砂砾 (layered terracotta canyon stone)
+        pm = new_mask()
+        ImageDraw.Draw(pm).polygon([(112, 312), (146, 174), (274, 122), (394, 198), (376, 354), (218, 396)], fill=255)
+        fill = paint_3tone(fill, pm, (218, 124, 78), (156, 76, 44), shadow_shift=(10, 22), hl_alpha=135)
+        bd = ImageDraw.Draw(fill)
+        capsule(bd, (152, 248), (354, 224), 10, (242, 176, 122, 185))
+        capsule(bd, (164, 312), (344, 294), 9, (132, 62, 38, 170))
+    elif idx == 31:  # 仙人掌刺 (ribbed cactus pad + golden spines)
+        fill = ell_3tone(fill, [144, 112, 368, 404], (142, 188, 98), (88, 136, 58), shadow_shift=(10, 24), hl_alpha=140)
+        bd = ImageDraw.Draw(fill)
+        for sx, sy, ex, ey in [(164, 188, 114, 152), (156, 278, 102, 272), (348, 188, 398, 152),
+                               (356, 278, 410, 272), (256, 126, 256, 76)]:
+            capsule(bd, (sx, sy), (ex, ey), 9, (242, 218, 146, 255))
+        bd.line([(256, 140), (256, 382)], fill=(78, 122, 52, 165), width=10)
+    elif idx == 32:  # 枯木树瘤 (swirled warm desert ironwood burl knot)
+        fill = ell_3tone(fill, [110, 146, 402, 382], (176, 128, 82), (118, 78, 46), shadow_shift=(12, 24), hl_alpha=125)
+        bd = ImageDraw.Draw(fill)
+        bd.arc([164, 192, 348, 336], 15, 315, fill=(92, 58, 34, 200), width=14)
+        bd.arc([204, 224, 308, 304], 40, 320, fill=(214, 168, 116, 190), width=10)
+    elif idx == 33:  # 曜石碎片 (faceted dark smoky-indigo obsidian shard)
+        pm = new_mask()
+        ImageDraw.Draw(pm).polygon([(256, 86), (386, 254), (318, 414), (176, 388), (132, 232)], fill=255)
+        fill = paint_3tone(fill, pm, (98, 104, 138), (44, 48, 72), shadow_shift=(10, 24),
+                           hl_box=[200, 134, 272, 242], hl_alpha=215)
+        ImageDraw.Draw(fill).line([(256, 98), (242, 388)], fill=(184, 198, 236, 180), width=10)
+    elif idx == 34:  # 金沙蜥鳞 (burnished amber-gold desert scale shield)
+        sm = new_mask()
+        ImageDraw.Draw(sm).polygon([(256, 96), (392, 186), (356, 356), (256, 416), (156, 356), (120, 186)], fill=255)
+        fill = paint_3tone(fill, sm, (238, 166, 70), (176, 104, 34), shadow_shift=(10, 22), hl_alpha=175)
+        bd = ImageDraw.Draw(fill)
+        for ry in (198, 266, 332):
+            bd.arc([158, ry - 48, 354, ry + 34], 20, 160, fill=(138, 76, 24, 195), width=10)
+    elif idx == 35:  # 烈阳图腾币 (golden sun medallion with stamped sun-ray disc)
+        fill = ell_3tone(fill, [104, 104, 408, 408], (250, 194, 68), (194, 126, 28), shadow_shift=(10, 22), hl_alpha=195)
+        bd = ImageDraw.Draw(fill)
+        bd.ellipse([142, 142, 370, 370], outline=(162, 98, 22, 210), width=10)
+        for k in range(8):
+            ang = k * math.pi / 4.0
+            capsule(bd, (256 + math.cos(ang) * 56, 256 + math.sin(ang) * 56),
+                    (256 + math.cos(ang) * 96, 256 + math.sin(ang) * 96), 9, (255, 236, 152, 235))
+        fill = ell_3tone(fill, [202, 202, 310, 310], (255, 226, 118), (218, 150, 42), shadow_shift=(5, 10), hl_alpha=215)
+    elif idx == 36:  # 蓝蓟干花 (spiky cobalt-blue thistle flower head + stem)
+        capsule(d, (256, 276), (256, 414), 14, (112, 144, 98, 255))
+        for deg in (-68, -34, 0, 34, 68):
+            rad = math.radians(deg)
+            capsule(d, (256, 224), (256 + math.sin(rad) * 142, 224 - math.cos(rad) * 142), 18, (88, 138, 220, 255))
+        fill = ell_3tone(fill, [170, 170, 342, 314], (104, 154, 230), (56, 98, 174), shadow_shift=(8, 18), hl_alpha=165)
+    elif idx == 37:  # 荆棘丝梭 (slender dry-thorn spindle wrapped in pearlescent white silk)
+        capsule(d, (112, 382), (400, 130), 16, (148, 110, 74, 255))
+        fill = ell_3tone(fill, [164, 168, 348, 344], (244, 240, 232), (194, 186, 174), shadow_shift=(10, 20), hl_alpha=205)
+        bd = ImageDraw.Draw(fill)
+        for off in (-26, 0, 26):
+            capsule(bd, (192 + off, 212 + off), (318 + off, 296 + off), 7, (176, 166, 154, 175))
+    elif idx == 38:  # 风化螺壳 (spiral cream-sandstone snail shell)
+        fill = ell_3tone(fill, [106, 126, 406, 396], (232, 214, 186), (176, 152, 122), shadow_shift=(12, 24), hl_alpha=155)
+        bd = ImageDraw.Draw(fill)
+        bd.arc([148, 162, 364, 362], 0, 310, fill=(134, 108, 82, 215), width=14)
+        bd.arc([196, 204, 316, 318], 20, 320, fill=(134, 108, 82, 215), width=12)
+    elif idx == 39:  # 青金石粒 (deep ultramarine lapis lazuli nugget + gold pyrite flecks)
+        lm = new_mask()
+        ImageDraw.Draw(lm).polygon([(118, 286), (168, 136), (314, 114), (402, 224), (356, 378), (198, 398)], fill=255)
+        fill = paint_3tone(fill, lm, (72, 126, 224), (34, 68, 156), shadow_shift=(10, 24), hl_alpha=195)
+        bd = ImageDraw.Draw(fill)
+        for gx, gy, gr in [(208, 212, 13), (298, 188, 10), (264, 298, 12), (326, 274, 9)]:
+            bd.ellipse([gx - gr, gy - gr, gx + gr, gy + gr], fill=(246, 206, 92, 235))
+    elif idx == 40:  # 琥珀丝坠 (orange-amber teardrop pendant on silk loop)
+        bd = ImageDraw.Draw(fill)
+        bd.ellipse([214, 88, 298, 172], outline=(238, 232, 222, 245), width=14)
+        tm = new_mask()
+        td = ImageDraw.Draw(tm)
+        td.ellipse([156, 214, 356, 412], fill=255)
+        td.polygon([(256, 138), (162, 304), (350, 304)], fill=255)
+        fill = paint_3tone(fill, tm, (242, 142, 54), (186, 82, 24), shadow_shift=(10, 22),
+                           hl_box=[196, 238, 250, 314], hl_alpha=225)
+    elif idx == 41:  # 孔雀蓝晶簇 (radiating teal-cyan crystal cluster prisms)
+        for pts, c_hi, c_lo in [
+            ([(164, 374), (104, 198), (156, 158), (226, 358)], (78, 206, 198), (36, 136, 138)),
+            ([(286, 374), (344, 182), (402, 212), (342, 386)], (66, 192, 196), (32, 124, 134)),
+            ([(206, 388), (218, 118), (266, 92), (312, 144), (304, 388)], (104, 228, 218), (44, 152, 154)),
+        ]:
+            cm = new_mask()
+            ImageDraw.Draw(cm).polygon(pts, fill=255)
+            fill = paint_3tone(fill, cm, c_hi, c_lo, shadow_shift=(8, 18), hl_alpha=205)
+        fill = ell_3tone(fill, [146, 344, 366, 414], (124, 116, 110), (82, 74, 70), shadow_shift=(6, 12), hl_alpha=85)
+    elif idx == 42:  # 四叶酢浆 (4 heart-shaped emerald clover leaflets + stem)
+        capsule(d, (256, 266), (274, 414), 13, (88, 152, 82, 255))
+        for cx, cy in [(184, 184), (328, 184), (184, 304), (328, 304)]:
+            fill = ell_3tone(fill, [cx - 72, cy - 68, cx + 72, cy + 68], (116, 198, 112), (68, 144, 72),
+                             shadow_shift=(8, 16), hl_alpha=145)
+    elif idx == 43:  # 蒲公英伞 (fluffy ivory dandelion seed parachute)
+        capsule(d, (256, 218), (256, 398), 11, (166, 144, 112, 255))
+        fill = ell_3tone(fill, [224, 344, 288, 414], (176, 134, 86), (124, 86, 52), shadow_shift=(6, 12), hl_alpha=125)
+        bd = ImageDraw.Draw(fill)
+        for deg in (-70, -45, -20, 0, 20, 45, 70):
+            rad = math.radians(deg)
+            capsule(bd, (256, 224), (256 + math.sin(rad) * 144, 224 - math.cos(rad) * 132), 11, (246, 242, 232, 255))
+        fill = ell_3tone(fill, [136, 98, 376, 226], (252, 248, 240), (218, 210, 196), shadow_shift=(8, 16), hl_alpha=215)
+    elif idx == 44:  # 野莓干果 (ruby-red woodland berry cluster + green calyx)
+        for cx, cy in [(208, 244), (304, 244), (186, 314), (256, 336), (326, 314), (256, 266)]:
+            fill = ell_3tone(fill, [cx - 56, cy - 56, cx + 56, cy + 56], (228, 86, 108), (156, 44, 66),
+                             shadow_shift=(6, 14), hl_alpha=185)
+        for dx in (-58, 0, 58):
+            fill = ell_3tone(fill, [218 + dx, 128, 294 + dx, 210], (118, 182, 98), (72, 128, 62),
+                             shadow_shift=(6, 12), hl_alpha=135)
+    elif idx == 45:  # 瓢虫红壳 (glossy scarlet ladybug shell with dark spots)
+        fill = ell_3tone(fill, [118, 118, 394, 404], (234, 82, 68), (168, 42, 36), shadow_shift=(10, 24), hl_alpha=195)
+        fill = ell_3tone(fill, [176, 96, 336, 194], (64, 54, 52), (36, 30, 28), shadow_shift=(6, 12), hl_alpha=145)
+        bd = ImageDraw.Draw(fill)
+        bd.line([(256, 188), (256, 398)], fill=(48, 38, 36, 235), width=12)
+        for sx, sy in [(188, 248), (324, 248), (196, 332), (316, 332)]:
+            bd.ellipse([sx - 24, sy - 24, sx + 24, sy + 24], fill=(48, 38, 36, 235))
+    elif idx == 46:  # 朝露棱镜 (hexagonal sky-blue dew prism drop)
+        pm = new_mask()
+        ImageDraw.Draw(pm).polygon([(256, 86), (382, 178), (382, 334), (256, 426), (130, 334), (130, 178)], fill=255)
+        fill = paint_3tone(fill, pm, (146, 224, 248), (74, 162, 206), shadow_shift=(10, 22),
+                           hl_box=[176, 148, 256, 266], hl_alpha=235)
+        bd = ImageDraw.Draw(fill)
+        bd.polygon([(256, 134), (336, 256), (256, 378), (176, 256)], outline=(244, 252, 255, 200), width=10)
+    else:  # 47 森之精灵铃 (golden fairy bellflower on curved green stem)
+        poly_capsule(d, [(172, 404), (166, 236), (224, 128), (306, 152)], 15, (104, 168, 96, 255))
+        bm = new_mask()
+        ImageDraw.Draw(bm).polygon([(234, 212), (376, 212), (404, 344), (206, 344)], fill=255)
+        ImageDraw.Draw(bm).ellipse([226, 158, 384, 294], fill=255)
+        fill = paint_3tone(fill, bm, (252, 216, 108), (206, 154, 48), shadow_shift=(10, 20), hl_alpha=215)
+        fill = ell_3tone(fill, [274, 326, 336, 388], (255, 242, 168), (222, 174, 66), shadow_shift=(4, 8), hl_alpha=225)
+    out = _finalize_v8_icon(add_outline(fill, 20), seed=500 + idx)
+    return resize_clean_rgba(out, (target_px, target_px))
+
+
 # ============================================================================
 # 3b. Hand-Crafted Watercolor & Colored-Pencil Botanical Sky Sprites
 # ============================================================================
@@ -1306,31 +1621,19 @@ def main() -> None:
         ("asset_bg_canopy",     normalize_paper_bg(Image.open(SRC_DIR / "bg_canopy.png"), 288, 320), False),
         ("asset_bg_burrow",     normalize_paper_bg(Image.open(SRC_DIR / "bg_burrow.png"), 288, 320), False),
         ("asset_bg_silkvalley", normalize_paper_bg(Image.open(SRC_DIR / "bg_silkvalley.png"), 288, 320), False),
+        ("asset_bg_fern",       normalize_paper_bg(Image.open(SRC_DIR / "bg_fern.png"), 288, 320), False),
     ]
 
-    # 2. Extract isolated spider masters (0.14 pad for generous mesh leg & abdomen motion)
+    # 2. Extract isolated spider masters for 48x48 codex portraits (3D sprite banks live in tarantula_assets_sp3d.c)
     iso_sling   = extract_on_white(Image.open(SRC_DIR / "spider_sling.png"),   pad_frac=0.14)
     iso_pinktoe = extract_on_white(Image.open(SRC_DIR / "spider_pinktoe.png"), pad_frac=0.14)
     iso_redknee = extract_on_white(Image.open(SRC_DIR / "spider_redknee.png"), pad_frac=0.14)
     iso_gbb     = extract_on_white(Image.open(SRC_DIR / "spider_gbb.png"),     pad_frac=0.14)
-    iso_molt    = extract_on_white(Image.open(SRC_DIR / "spider_molt_back.png"), pad_frac=0.11)
+    iso_jumping = extract_on_white(Image.open(SRC_DIR / "spider_jumping.png"), pad_frac=0.14)
 
     sprites: list[tuple[str, Image.Image, bool]] = []
-    for prefix, master, (tw, th) in [
-        ("asset_sp_sling",   iso_sling,   (124, 112)),
-        ("asset_sp_pinktoe", iso_pinktoe, (152, 136)),
-        ("asset_sp_redknee", iso_redknee, (152, 136)),
-        ("asset_sp_gbb",     iso_gbb,     (152, 136)),
-    ]:
-        for idx, fr in enumerate(build_spider_12_frames(master, tw, th)):
-            sprites.append((f"{prefix}_f{idx}", fr, True))
 
-    for sp_key in ("sling", "pinktoe", "redknee", "gbb"):
-        tinted = tint_molt_species(iso_molt, sp_key)
-        for idx, fr in enumerate(build_molt_3_frames(tinted, 144, 116)):
-            sprites.append((f"asset_sp_molt_{sp_key}_f{idx}", fr, True))
-
-    # Props, Action Emotes & 3-Spider Switch / Codex portraits
+    # Props, Action Emotes & Spider Switch / Codex portraits
     exuvia_im = resize_clean_rgba(Image.open(SRC_DIR / "prop_exuvia.png").convert("RGBA"), (116, 100))
     egg_im    = resize_clean_rgba(Image.open(SRC_DIR / "prop_egg_sac.png").convert("RGBA"), (66, 66))
     ball_im   = resize_clean_rgba(Image.open(SRC_DIR / "prop_prey_ball.png").convert("RGBA"), (26, 26))
@@ -1351,6 +1654,7 @@ def main() -> None:
         ("asset_codex_pinktoe",    resize_clean_rgba(iso_pinktoe, (48, 48)), True),
         ("asset_codex_redknee",    resize_clean_rgba(iso_redknee, (48, 48)), True),
         ("asset_codex_gbb",        resize_clean_rgba(iso_gbb,     (48, 48)), True),
+        ("asset_codex_jumping",    resize_clean_rgba(iso_jumping, (48, 48)), True),
         # Hand-painted watercolor + colored-pencil botanical sky sprites
         ("asset_sky_sun_dawn",     build_sky_sun((255, 246, 232), (246, 182, 152), (248, 198, 174),
                                                  (238, 166, 134), (198, 126, 102), 68, seed=401), True),
@@ -1397,6 +1701,8 @@ def main() -> None:
     sheet2_icons = slice_treasures_sheet_2(Image.open(SRC_DIR / "treasures_sheet_2.png"), 34)
     for k, im_ic in enumerate(sheet2_icons):
         icons.append((f"asset_ic_tr_{12 + k:02d}", im_ic, True))
+    for tid in range(24, 48):
+        icons.append((f"asset_ic_tr_{tid:02d}", build_expansion_treasure_icon(tid, 34), True))
 
     # Header
     h_lines = [

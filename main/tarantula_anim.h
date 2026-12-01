@@ -31,6 +31,7 @@ typedef struct {
 typedef struct {
     float body_x;       // center in 240x320 screen coordinates
     float body_y;
+    float air_height;   // >0 height above ground during jumping spider leaps
     float yaw_rad;      // 0=neutral, +clockwise tilt/turn, -counter-clockwise
     float pitch;        // body tilt / rearing
     float roll_back;    // 0=upright, 1=upside down molting

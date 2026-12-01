@@ -8,16 +8,20 @@
 extern "C" {
 #endif
 
-#define TARANTULA_SLOT_COUNT        3
-#define TARANTULA_FEEDER_COUNT      4
-#define TARANTULA_TREASURE_COUNT    24
-#define TARANTULA_DEST_COUNT        12
-#define TARANTULA_WEATHER_COUNT     8
+#define TARANTULA_SLOT_COUNT            4
+#define TARANTULA_FEEDER_COUNT          4
+#define TARANTULA_TREASURE_COUNT        48
+#define TARANTULA_TREASURE_COUNT_LEGACY 24
+#define TARANTULA_DEST_COUNT            12
+#define TARANTULA_WEATHER_COUNT         8
+#define TARANTULA_SPECIES_ANY           0xFFu
 
 typedef enum {
     SPIDER_SPECIES_PINKTOE = 0, // 安的列斯粉趾 (Caribena versicolor)
     SPIDER_SPECIES_REDKNEE,     // 墨西哥红膝 (Brachypelma hamorii)
     SPIDER_SPECIES_GBB,         // 绿瓶蓝 (Chromatopelma cyaneopubescens)
+    SPIDER_SPECIES_JUMPING,     // 黑丝绒跳蛛 (Phidippus audax)
+    SPIDER_SPECIES_COUNT,
 } spider_species_t;
 
 typedef enum {
@@ -64,6 +68,8 @@ typedef enum {
     ACT_INTERACT_SILK,
     ACT_INTERACT_WALK,
     ACT_INTERACT_SHY,
+    ACT_INTERACT_BUTT_RUB,
+    ACT_INTERACT_THREAT,
     ACT_MOLT_PREP_NEST,
     ACT_MOLT_ON_BACK,
     ACT_MOLT_REVEAL,
@@ -114,7 +120,7 @@ typedef struct {
     uint8_t silk;               // 0..100
     uint8_t molt_progress;      // 0..100
     uint8_t mood;               // 0..100
-    int8_t  ornament_id;        // -1 none, else 0..23 displayed treasure
+    int8_t  ornament_id;        // -1 none, else 0..47 displayed treasure
     uint8_t activity;           // spider_activity_t
     uint8_t feeder;             // feeder_type_t
     uint8_t hunt_variant;       // 0..2
@@ -122,7 +128,7 @@ typedef struct {
     uint8_t travel_pack;        // travel_pack_t
     uint8_t pending_dest;       // 0..11
     uint8_t pending_note;       // 0..2
-    uint8_t pending_treasure;   // 0..23
+    uint8_t pending_treasure;   // 0..47
     uint8_t resumed_poweroff;   // 1 if travel paused across power-off
     uint32_t activity_ms;       // elapsed in current animation activity
     uint32_t activity_dur_ms;   // duration of current activity (0=indefinite)
@@ -149,7 +155,7 @@ typedef struct {
     uint8_t minute;              // 0..59
     uint8_t sec_in_min;          // 0..59
     uint8_t codex_ever_mask;     // bitmask of species ever revealed
-    uint32_t owned_treasures_mask;
+    uint64_t owned_treasures_mask;
     uint16_t treasure_counts[TARANTULA_TREASURE_COUNT];
     uint32_t rng_state;
     uint32_t save_seq;
@@ -179,11 +185,76 @@ typedef struct {
     const char *name;
     const char *rarity_label;
     uint8_t rarity;
+    uint8_t favored_species;    // 0..3 spider_species_t, 0xFF general forest
     uint32_t tint_rgb;
 } treasure_meta_t;
 
-#define TARANTULA_SAVE_MAGIC   0x54524E38UL /* "TRN8" */
-#define TARANTULA_SAVE_VERSION 3u
+#define TARANTULA_SAVE_MAGIC      0x54524E38UL /* "TRN8" */
+#define TARANTULA_SAVE_VERSION    5u
+#define TARANTULA_SAVE_VERSION_V4 4u
+#define TARANTULA_SAVE_VERSION_V3 3u
+
+typedef struct {
+    uint8_t active_slot;
+    uint8_t first_boot_done;
+    uint8_t screen_timeout_mode;
+    uint8_t brightness_level;
+    uint8_t sound_enabled;
+    uint8_t weather;
+    int8_t  temperature_c;
+    uint8_t weather_synced;
+    uint8_t time_synced;
+    uint8_t month;
+    uint8_t hour;
+    uint8_t minute;
+    uint8_t sec_in_min;
+    uint8_t codex_ever_mask;
+    uint32_t owned_treasures_mask;
+    uint16_t treasure_counts[TARANTULA_TREASURE_COUNT_LEGACY];
+    uint32_t rng_state;
+    uint32_t save_seq;
+    spider_slot_t slots[3];
+} tarantula_world_v3_t;
+
+typedef struct {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t payload_size;
+    uint32_t seq;
+    tarantula_world_v3_t world;
+    uint32_t crc32;
+} tarantula_save_blob_v3_t;
+
+typedef struct {
+    uint8_t active_slot;
+    uint8_t first_boot_done;
+    uint8_t screen_timeout_mode;
+    uint8_t brightness_level;
+    uint8_t sound_enabled;
+    uint8_t weather;
+    int8_t  temperature_c;
+    uint8_t weather_synced;
+    uint8_t time_synced;
+    uint8_t month;
+    uint8_t hour;
+    uint8_t minute;
+    uint8_t sec_in_min;
+    uint8_t codex_ever_mask;
+    uint32_t owned_treasures_mask;
+    uint16_t treasure_counts[TARANTULA_TREASURE_COUNT_LEGACY];
+    uint32_t rng_state;
+    uint32_t save_seq;
+    spider_slot_t slots[TARANTULA_SLOT_COUNT];
+} tarantula_world_v4_t;
+
+typedef struct {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t payload_size;
+    uint32_t seq;
+    tarantula_world_v4_t world;
+    uint32_t crc32;
+} tarantula_save_blob_v4_t;
 
 typedef struct {
     uint32_t magic;
@@ -224,6 +295,8 @@ const char *tarantula_habitat_name(uint8_t slot_idx);
 const char *tarantula_stage_name(const spider_slot_t *slot);
 const char *tarantula_personality_name(spider_personality_t p);
 const char *tarantula_feeder_name(feeder_type_t f);
+uint8_t tarantula_feeder_hunger_gain(feeder_type_t f);
+uint8_t tarantula_feeder_mood_gain(feeder_type_t f);
 const char *tarantula_pack_name(travel_pack_t p);
 const treasure_meta_t *tarantula_treasure_meta(uint8_t treasure_id);
 const char *tarantula_destination_name(uint8_t dest_id);
@@ -235,9 +308,14 @@ uint8_t tarantula_revealed_species_count(const tarantula_world_t *w);
 uint32_t tarantula_crc32(const void *data, size_t len);
 void tarantula_save_encode(const tarantula_world_t *w, tarantula_save_blob_t *out_blob);
 bool tarantula_save_validate(const tarantula_save_blob_t *blob);
+bool tarantula_save_decode_any(const void *raw, size_t raw_len,
+                               tarantula_world_t *out_world, uint32_t *out_seq);
 bool tarantula_save_select_best(const tarantula_save_blob_t *a, bool a_valid_read,
                                 const tarantula_save_blob_t *b, bool b_valid_read,
                                 tarantula_world_t *out_world);
+bool tarantula_save_select_best_raw(const void *a_raw, size_t a_len,
+                                    const void *b_raw, size_t b_len,
+                                    tarantula_world_t *out_world);
 
 #ifdef __cplusplus
 }

@@ -17,11 +17,13 @@ static void test_starter_assignment_and_hatch(void)
     for (uint8_t i = 0; i < TARANTULA_SLOT_COUNT; ++i) {
         assert(w.slots[i].stage == STAGE_EGG);
         assert(w.slots[i].revealed == 0);
-        assert(w.slots[i].species < 3u);
+        assert(w.slots[i].species < SPIDER_SPECIES_COUNT);
         seen |= (uint8_t)(1u << w.slots[i].species);
     }
-    assert(seen == 0x07u);
+    assert(seen == 0x0Fu);
+    assert(w.slots[3].species == SPIDER_SPECIES_JUMPING);
 
+    /* Tarantula slots (0..2) hatch as sling with 0/3 molts */
     assert(tarantula_hatch_slot(&w, 1u));
     assert(w.first_boot_done == 1u);
     assert(w.active_slot == 1u);
@@ -30,6 +32,15 @@ static void test_starter_assignment_and_hatch(void)
     assert(w.slots[1].molt_progress == 0u);
     /* Re-hatching already hatched slot returns false */
     assert(!tarantula_hatch_slot(&w, 1u));
+
+    /* Slot 3 (Black Velvet Jumping Spider) hatches directly as adult */
+    assert(tarantula_hatch_slot(&w, 3u));
+    assert(w.slots[3].stage == STAGE_ADULT);
+    assert(w.slots[3].revealed == 1u);
+    assert(w.slots[3].molt_count == 3u);
+    assert(w.slots[3].molt_progress == 100u);
+    assert((w.codex_ever_mask & (1u << SPIDER_SPECIES_JUMPING)) != 0u);
+    assert(!tarantula_can_molt_now(&w.slots[3]));
 }
 
 static void drive_one_molt_cycle(tarantula_world_t *w, uint8_t slot)
@@ -244,6 +255,214 @@ static void test_nvs_dual_slot_crc32_recovery(void)
     /* Both corrupt -> false */
     a.crc32 ^= 0xFFu;
     assert(!tarantula_save_select_best(&a, true, &b, true, &loaded));
+
+    /* Backward-compatible v3 (3-slot) -> v4 (4-slot) migration preserves slots 0..2 and unlocks Adult Jumping Spider in slot 3 */
+    tarantula_save_blob_v3_t v3;
+    memset(&v3, 0, sizeof(v3));
+    v3.magic = TARANTULA_SAVE_MAGIC;
+    v3.version = TARANTULA_SAVE_VERSION_V3;
+    v3.payload_size = (uint16_t)sizeof(tarantula_world_v3_t);
+    v3.seq = 42u;
+    v3.world.first_boot_done = 1u;
+    v3.world.active_slot = 1u;
+    v3.world.owned_treasures_mask = 0x55AAu;
+    v3.world.slots[0].species = SPIDER_SPECIES_PINKTOE;
+    v3.world.slots[0].stage = STAGE_ADULT;
+    v3.world.slots[0].revealed = 1u;
+    v3.world.slots[1].species = SPIDER_SPECIES_REDKNEE;
+    v3.world.slots[1].stage = STAGE_SLING;
+    v3.world.slots[2].species = SPIDER_SPECIES_GBB;
+    v3.world.slots[2].stage = STAGE_EGG;
+    v3.world.codex_ever_mask = (1u << SPIDER_SPECIES_PINKTOE);
+    v3.crc32 = tarantula_crc32(&v3, offsetof(tarantula_save_blob_v3_t, crc32));
+
+    tarantula_world_t mig;
+    assert(tarantula_save_select_best_raw(&v3, sizeof(v3), NULL, 0u, &mig));
+    assert(mig.save_seq == 42u);
+    assert(mig.active_slot == 1u);
+    assert(mig.owned_treasures_mask == 0x55AAu);
+    assert(mig.slots[0].species == SPIDER_SPECIES_PINKTOE && mig.slots[0].stage == STAGE_ADULT);
+    assert(mig.slots[1].species == SPIDER_SPECIES_REDKNEE && mig.slots[1].stage == STAGE_SLING);
+    assert(mig.slots[3].species == SPIDER_SPECIES_JUMPING);
+    assert(mig.slots[3].stage == STAGE_ADULT);
+    assert(mig.slots[3].revealed == 1u);
+    assert(tarantula_revealed_species_count(&mig) == 2u);
+
+    /* Backward-compatible v4 (4-slot, 24-treasure) -> v5 (4-slot, 48-treasure) lossless migration */
+    tarantula_save_blob_v4_t v4;
+    memset(&v4, 0, sizeof(v4));
+    v4.magic = TARANTULA_SAVE_MAGIC;
+    v4.version = TARANTULA_SAVE_VERSION_V4;
+    v4.payload_size = (uint16_t)sizeof(tarantula_world_v4_t);
+    v4.seq = 77u;
+    v4.world.first_boot_done = 1u;
+    v4.world.active_slot = 3u;
+    v4.world.owned_treasures_mask = 0x00ABCDEFu;
+    v4.world.treasure_counts[0] = 3u;
+    v4.world.treasure_counts[23] = 7u;
+    v4.world.slots[3].species = SPIDER_SPECIES_JUMPING;
+    v4.world.slots[3].stage = STAGE_ADULT;
+    v4.world.slots[3].revealed = 1u;
+    v4.world.slots[3].mood = 88u;
+    v4.world.slots[3].ornament_id = 23;
+    v4.crc32 = tarantula_crc32(&v4, offsetof(tarantula_save_blob_v4_t, crc32));
+
+    tarantula_world_t mig4;
+    assert(tarantula_save_select_best_raw(&v4, sizeof(v4), NULL, 0u, &mig4));
+    assert(mig4.save_seq == 77u);
+    assert(mig4.active_slot == 3u);
+    assert(mig4.owned_treasures_mask == UINT64_C(0x00ABCDEF));
+    assert(mig4.treasure_counts[0] == 3u && mig4.treasure_counts[23] == 7u);
+    assert(mig4.treasure_counts[24] == 0u && mig4.treasure_counts[47] == 0u);
+    assert(mig4.slots[3].mood == 88u && mig4.slots[3].ornament_id == 23);
+}
+
+static void test_48_relics_replayability_mood_and_dblclick(void)
+{
+    assert(TARANTULA_TREASURE_COUNT == 48);
+    uint8_t c_cnt = 0, r_cnt = 0, l_cnt = 0;
+    for (uint8_t i = 0; i < TARANTULA_TREASURE_COUNT; ++i) {
+        const treasure_meta_t *tm = tarantula_treasure_meta(i);
+        assert(tm && tm->name && tm->name[0] != '\0');
+        assert(tm->rarity_label && tm->rarity_label[0] != '\0');
+        if (tm->rarity == TREASURE_COMMON) c_cnt++;
+        else if (tm->rarity == TREASURE_RARE) r_cnt++;
+        else if (tm->rarity == TREASURE_LEGENDARY) l_cnt++;
+    }
+    assert(c_cnt == 22u && r_cnt == 17u && l_cnt == 9u);
+
+    /* 64-bit treasure mask handles high indices 32..47 cleanly */
+    tarantula_world_t w;
+    tarantula_world_init(&w, 0x20261201u);
+    tarantula_hatch_slot(&w, 0u);
+    w.owned_treasures_mask = UINT64_C(1) << 47;
+    assert(tarantula_owned_treasure_count(&w) == 1u);
+    assert(tarantula_set_ornament(&w, 0u, 47));
+    assert(w.slots[0].ornament_id == 47);
+    assert(!tarantula_set_ornament(&w, 0u, 46));
+    w.owned_treasures_mask = UINT64_C(0x0000FFFFFFFFFFFF);
+    assert(tarantula_owned_treasure_count(&w) == 48u);
+
+    /* Pomodoro 20m trips yield significantly more Rare+Legendary drops than 5m trips */
+    int hi_5m = 0, hi_20m = 0;
+    for (int k = 0; k < 2; ++k) {
+        tarantula_world_init(&w, 0x55AA1234u + (uint32_t)k);
+        tarantula_hatch_slot(&w, 0u);
+        for (int r = 0; r < 300; ++r) {
+            w.slots[0].activity = ACT_IDLE;
+            w.slots[0].hunger = 90u;
+            assert(tarantula_depart_travel(&w, 0u, k == 0 ? TRAVEL_DUR_5M : TRAVEL_DUR_20M, 0));
+            tarantula_step_anim_ms(&w, 2500u);
+            w.slots[0].travel_elapsed_sec = w.slots[0].travel_total_sec;
+            tarantula_tick_1s(&w, 0);
+            travel_return_report_t rep;
+            assert(tarantula_claim_travel_return(&w, 0u, &rep));
+            if (rep.rarity >= TREASURE_RARE) {
+                if (k == 0) hi_5m++;
+                else hi_20m++;
+            }
+        }
+    }
+    assert(hi_20m > hi_5m + 50);
+
+    /* Species affinity: Black Velvet Jumping Spider favors its fern biome relics (42..47) */
+    tarantula_world_init(&w, 0x778899AAu);
+    tarantula_hatch_slot(&w, 3u);
+    int fern_hits = 0, canopy_hits = 0;
+    for (int r = 0; r < 300; ++r) {
+        w.slots[3].activity = ACT_IDLE;
+        w.slots[3].hunger = 90u;
+        assert(tarantula_depart_travel(&w, 3u, TRAVEL_DUR_15M, 0));
+        tarantula_step_anim_ms(&w, 2500u);
+        w.slots[3].travel_elapsed_sec = w.slots[3].travel_total_sec;
+        tarantula_tick_1s(&w, 0);
+        travel_return_report_t rep;
+        assert(tarantula_claim_travel_return(&w, 3u, &rep));
+        if (rep.treasure_id >= 42u && rep.treasure_id <= 47u) fern_hits++;
+        if (rep.treasure_id >= 24u && rep.treasure_id <= 29u) canopy_hits++;
+    }
+    assert(fern_hits > canopy_hits * 2);
+
+    /* Feeding, misting & interactive mood gains */
+    tarantula_world_init(&w, 0x33445566u);
+    tarantula_hatch_slot(&w, 0u);
+    static const uint8_t exp_h[4] = { 18u, 28u, 24u, 26u };
+    static const uint8_t exp_m[4] = {  8u, 10u,  9u, 15u };
+    for (int f = 0; f < TARANTULA_FEEDER_COUNT; ++f) {
+        assert(tarantula_feeder_hunger_gain((feeder_type_t)f) == exp_h[f]);
+        assert(tarantula_feeder_mood_gain((feeder_type_t)f) == exp_m[f]);
+        w.slots[0].activity = ACT_IDLE;
+        w.slots[0].hunger = 40u;
+        w.slots[0].mood = 40u;
+        assert(tarantula_feed_slot(&w, 0u, (feeder_type_t)f));
+        tarantula_step_anim_ms(&w, 2600u);
+        tarantula_step_anim_ms(&w, 3400u);
+        assert(w.slots[0].hunger == 40u + exp_h[f]);
+        assert(w.slots[0].mood == 40u + exp_m[f]);
+    }
+    w.slots[0].humidity = 40u;
+    w.slots[0].mood = 40u;
+    assert(tarantula_mist_slot(&w, 0u));
+    assert(w.slots[0].humidity == 62u);
+    assert(w.slots[0].mood == 46u);
+
+    w.slots[0].activity = ACT_IDLE;
+    w.slots[0].mood = 50u;
+    tarantula_ui_state_t ui;
+    tarantula_ui_state_init(&ui, &w);
+    ui_effect_t ieff = tarantula_ui_handle_key(&ui, &w, KEY_IN_UP_CLICK, 0);
+    assert(ieff == UI_EFFECT_SAVE_NOW);
+    assert(w.slots[0].mood >= 56u && w.slots[0].mood <= 58u);
+    assert(ui.toast_ms > 0u);
+
+    /* Double-click UP / DOWN quick-switches previous / next spider across all 4 slots */
+    w.active_slot = 0u;
+    ui.page = PAGE_HOME_IDLE;
+    assert(tarantula_ui_handle_key(&ui, &w, KEY_IN_UP_DOUBLE, 0) == UI_EFFECT_SAVE_NOW);
+    assert(w.active_slot == 3u);
+    assert(tarantula_ui_handle_key(&ui, &w, KEY_IN_DOWN_DOUBLE, 0) == UI_EFFECT_SAVE_NOW);
+    assert(w.active_slot == 0u);
+    assert(tarantula_ui_handle_key(&ui, &w, KEY_IN_DOWN_DOUBLE, 0) == UI_EFFECT_SAVE_NOW);
+    assert(w.active_slot == 1u);
+
+    /* Also works from Floating HUD (returns home) & Status Journal (stays on Status) */
+    ui.page = PAGE_FLOATING_HUD;
+    assert(tarantula_ui_handle_key(&ui, &w, KEY_IN_DOWN_DOUBLE, 0) == UI_EFFECT_SAVE_NOW);
+    assert(w.active_slot == 2u && ui.page == PAGE_HOME_IDLE);
+    ui.page = PAGE_JOURNAL_STATUS;
+    assert(tarantula_ui_handle_key(&ui, &w, KEY_IN_UP_DOUBLE, 0) == UI_EFFECT_SAVE_NOW);
+    assert(w.active_slot == 1u && ui.page == PAGE_JOURNAL_STATUS);
+
+    /* PAGE_RELICS wraps across all 8 pages (0..7) */
+    ui.page = PAGE_RELICS;
+    ui.treasure_page = 0u;
+    tarantula_ui_handle_key(&ui, &w, KEY_IN_UP_LONG, 0);
+    assert(ui.treasure_page == 7u);
+    tarantula_ui_handle_key(&ui, &w, KEY_IN_DOWN_LONG, 0);
+    assert(ui.treasure_page == 0u);
+
+    /* ADC double-click decoder handles fast 2nd tap (swallowing duplicate hw DOUBLE) AND 220ms 2nd tap */
+    key_dbl_tracker_t trk;
+    memset(&trk, 0, sizeof(trk));
+    /* Case 1: fast double-tap UP (0) where iot_button also emits BSP_BTN_DOUBLE 180ms later */
+    assert(tarantula_decode_btn_event(&trk, 0u, 0u, 100u) == KEY_IN_OTHER);      /* PRESS 1 */
+    assert(tarantula_decode_btn_event(&trk, 0u, 4u, 220u) == KEY_IN_OTHER);      /* RELEASE 1 */
+    assert(tarantula_decode_btn_event(&trk, 0u, 0u, 320u) == KEY_IN_OTHER);      /* PRESS 2 (gap 100ms) */
+    assert(tarantula_decode_btn_event(&trk, 0u, 4u, 440u) == KEY_IN_UP_DOUBLE);  /* RELEASE 2 -> instant DOUBLE */
+    assert(tarantula_decode_btn_event(&trk, 0u, 2u, 620u) == KEY_IN_OTHER);      /* delayed hw DOUBLE swallowed */
+
+    /* Case 2: 220ms held 2nd tap DOWN (1) where iot_button drops hw DOUBLE */
+    assert(tarantula_decode_btn_event(&trk, 1u, 0u, 1000u) == KEY_IN_OTHER);
+    assert(tarantula_decode_btn_event(&trk, 1u, 4u, 1140u) == KEY_IN_OTHER);
+    assert(tarantula_decode_btn_event(&trk, 1u, 0u, 1260u) == KEY_IN_OTHER);
+    assert(tarantula_decode_btn_event(&trk, 1u, 4u, 1480u) == KEY_IN_DOWN_DOUBLE);
+
+    /* Case 3: single click followed by 2nd-tap long press does NOT emit DOUBLE on release */
+    assert(tarantula_decode_btn_event(&trk, 0u, 0u, 2000u) == KEY_IN_OTHER);
+    assert(tarantula_decode_btn_event(&trk, 0u, 4u, 2100u) == KEY_IN_OTHER);
+    assert(tarantula_decode_btn_event(&trk, 0u, 0u, 2200u) == KEY_IN_OTHER);
+    assert(tarantula_decode_btn_event(&trk, 0u, 3u, 2700u) == KEY_IN_UP_LONG);
+    assert(tarantula_decode_btn_event(&trk, 0u, 4u, 2850u) == KEY_IN_OTHER);
 }
 
 static void test_anim_blending_and_input_flow(void)
@@ -269,20 +488,22 @@ static void test_anim_blending_and_input_flow(void)
         assert(anim.current.legs[i].tip.y > 40.0f && anim.current.legs[i].tip.y < 300.0f);
     }
 
-    /* Verify all 6 core spider actions produce distinct poses, valid frames, and bounded leg tips */
+    /* Verify all 8 core spider 3D actions produce distinct poses, valid 28-frame indices, and bounded leg tips */
     static const struct {
         uint8_t act;
         uint32_t dur;
         uint32_t sample_ms;
-    } k_act_checks[6] = {
-        { ACT_IDLE,           0u,    600u  },
-        { ACT_INTERACT_WALK,  3200u, 800u  },
-        { ACT_INTERACT_GROOM, 2800u, 1100u },
-        { ACT_INTERACT_SILK,  3200u, 1600u },
-        { ACT_INTERACT_SHY,   2600u, 1100u },
-        { ACT_MIST,           2200u, 1150u },
+    } k_act_checks[8] = {
+        { ACT_IDLE,              0u,    600u  },
+        { ACT_INTERACT_WALK,     3200u, 800u  },
+        { ACT_INTERACT_GROOM,    2800u, 1100u },
+        { ACT_INTERACT_SILK,     3200u, 1600u },
+        { ACT_INTERACT_SHY,      2600u, 1100u },
+        { ACT_MIST,              2200u, 1150u },
+        { ACT_INTERACT_BUTT_RUB, 3600u, 1800u },
+        { ACT_INTERACT_THREAT,   2800u, 1100u },
     };
-    for (int c = 0; c < 6; ++c) {
+    for (int c = 0; c < 8; ++c) {
         w.slots[0].activity = k_act_checks[c].act;
         w.slots[0].activity_dur_ms = k_act_checks[c].dur;
         w.slots[0].activity_ms = k_act_checks[c].sample_ms;
@@ -291,7 +512,7 @@ static void test_anim_blending_and_input_flow(void)
         assert(!isnan(anim.current.yaw_rad));
         assert(!isnan(anim.current.squash_x) && anim.current.squash_x > 0.5f);
         assert(!isnan(anim.current.squash_y) && anim.current.squash_y > 0.5f);
-        assert(anim.current.anim_frame_a < 12u);
+        assert(anim.current.anim_frame_a < 28u);
         for (int i = 0; i < SPIDER_LEG_COUNT; ++i) {
             assert(!isnan(anim.current.legs[i].tip.x));
             assert(!isnan(anim.current.legs[i].tip.y));
@@ -300,24 +521,114 @@ static void test_anim_blending_and_input_flow(void)
         }
         if (k_act_checks[c].act == ACT_INTERACT_WALK) {
             assert(fabsf(anim.current.body_x - 120.0f) > 15.0f);
+            assert(anim.current.anim_frame_a >= 3u && anim.current.anim_frame_a <= 8u);
             /* Walk turns cleanly during horizontal stride */
             w.slots[0].activity_ms = 200u;
             tarantula_anim_init(&anim, &w.slots[0]);
             assert(fabsf(anim.current.yaw_rad) > 0.05f);
         } else if (k_act_checks[c].act == ACT_INTERACT_GROOM) {
-            assert(anim.current.anim_frame_a == 7u || anim.current.anim_frame_a == 8u);
+            assert(anim.current.anim_frame_a >= 9u && anim.current.anim_frame_a <= 11u);
             assert(anim.current.emote == SPIDER_EMOTE_HEART);
         } else if (k_act_checks[c].act == ACT_INTERACT_SILK) {
-            assert(anim.current.anim_frame_a == 10u || anim.current.anim_frame_a == 11u);
+            assert(anim.current.anim_frame_a >= 17u && anim.current.anim_frame_a <= 20u);
             assert(anim.current.silk_spin_active == 1u);
         } else if (k_act_checks[c].act == ACT_INTERACT_SHY) {
-            assert(anim.current.anim_frame_a == 9u);
+            assert(anim.current.anim_frame_a == 24u);
             assert(anim.current.squash_x < 0.90f && anim.current.squash_y < 0.86f);
             assert(anim.current.emote == SPIDER_EMOTE_SHY);
         } else if (k_act_checks[c].act == ACT_MIST) {
             assert(anim.current.emote == SPIDER_EMOTE_DEW);
+        } else if (k_act_checks[c].act == ACT_INTERACT_BUTT_RUB) {
+            assert(anim.current.anim_frame_a >= 14u && anim.current.anim_frame_a <= 16u);
+            assert(anim.current.emote == SPIDER_EMOTE_HEART);
+        } else if (k_act_checks[c].act == ACT_INTERACT_THREAT) {
+            assert(anim.current.anim_frame_a == 22u);
         }
     }
+
+    /* Verify all 3 tarantula ACT_FEED_EAT variants are distinct, non-spinning, and bounded */
+    for (uint8_t ev = 0u; ev < 3u; ++ev) {
+        w.slots[0].activity = ACT_FEED_EAT;
+        w.slots[0].activity_dur_ms = 3400u;
+        w.slots[0].eat_variant = ev;
+        w.slots[0].activity_ms = (ev == 0u) ? 400u : 1000u;
+        tarantula_anim_init(&anim, &w.slots[0]);
+        tarantula_anim_step(&anim, &w.slots[0], 33u);
+        assert(anim.current.anim_frame_a < 28u);
+        assert(anim.current.show_feeder);
+        assert(anim.current.is_prey_ball);
+        assert(anim.current.silk_spin_active == 0u);
+        if (ev == 0u) {
+            assert(anim.current.anim_frame_a == 21u || anim.current.anim_frame_a == 10u);
+            w.slots[0].activity_ms = 2700u;
+            tarantula_anim_init(&anim, &w.slots[0]);
+            assert(anim.current.emote == SPIDER_EMOTE_HEART);
+        } else if (ev == 2u) {
+            assert(anim.current.anim_frame_a >= 3u && anim.current.anim_frame_a <= 8u);
+            w.slots[0].activity_ms = 2600u;
+            tarantula_anim_init(&anim, &w.slots[0]);
+            assert(anim.current.anim_frame_a == 10u);
+            assert(anim.current.emote == SPIDER_EMOTE_HEART);
+        }
+        for (int i = 0; i < SPIDER_LEG_COUNT; ++i) {
+            assert(anim.current.legs[i].tip.x > 20.0f && anim.current.legs[i].tip.x < 220.0f);
+            assert(anim.current.legs[i].tip.y > 40.0f && anim.current.legs[i].tip.y < 300.0f);
+        }
+    }
+
+    /* Verify bespoke 28-frame Black Velvet Jumping Spider 3D animations */
+    tarantula_hatch_slot(&w, 3u);
+    assert(w.slots[3].species == SPIDER_SPECIES_JUMPING);
+    /* Mid-air hop in ACT_INTERACT_WALK rises cleanly off the moss stone with air_height > 0 */
+    w.slots[3].activity = ACT_INTERACT_WALK;
+    w.slots[3].activity_dur_ms = 3200u;
+    w.slots[3].activity_ms = 490u; /* ~0.153 -> mid-air peak of Hop 1 (u ≈ 0.45) */
+    tarantula_anim_init(&anim, &w.slots[3]);
+    assert(anim.current.anim_frame_a >= 18u && anim.current.anim_frame_a <= 21u);
+    assert(anim.current.air_height > 15.0f && anim.current.body_y < 156.0f);
+    /* Peacock mitten wave in ACT_INTERACT_GROOM */
+    w.slots[3].activity = ACT_INTERACT_GROOM;
+    w.slots[3].activity_dur_ms = 2800u;
+    w.slots[3].activity_ms = 900u;
+    tarantula_anim_init(&anim, &w.slots[3]);
+    assert(anim.current.anim_frame_a >= 7u && anim.current.anim_frame_a <= 9u);
+    assert(anim.current.emote == SPIDER_EMOTE_HEART);
+    /* Double-mitten eye wipe in ACT_INTERACT_THREAT */
+    w.slots[3].activity = ACT_INTERACT_THREAT;
+    w.slots[3].activity_dur_ms = 2800u;
+    w.slots[3].activity_ms = 1000u;
+    tarantula_anim_init(&anim, &w.slots[3]);
+    assert(anim.current.anim_frame_a >= 4u && anim.current.anim_frame_a <= 6u);
+    /* 170-deg coal-ball butt rub in ACT_INTERACT_BUTT_RUB */
+    w.slots[3].activity = ACT_INTERACT_BUTT_RUB;
+    w.slots[3].activity_dur_ms = 3600u;
+    w.slots[3].activity_ms = 1800u;
+    tarantula_anim_init(&anim, &w.slots[3]);
+    assert(anim.current.anim_frame_a >= 12u && anim.current.anim_frame_a <= 14u);
+    /* Pre-leap butt-wiggle in ACT_INTERACT_SILK with NO tarantula silk carpet */
+    w.slots[3].activity = ACT_INTERACT_SILK;
+    w.slots[3].activity_dur_ms = 3200u;
+    w.slots[3].activity_ms = 500u;
+    tarantula_anim_init(&anim, &w.slots[3]);
+    assert(anim.current.anim_frame_a == 16u || anim.current.anim_frame_a == 17u);
+    assert(anim.current.silk_spin_active == 0u);
+    /* Shy coal-ball tuck in ACT_INTERACT_SHY */
+    w.slots[3].activity = ACT_INTERACT_SHY;
+    w.slots[3].activity_dur_ms = 2600u;
+    w.slots[3].activity_ms = 1100u;
+    tarantula_anim_init(&anim, &w.slots[3]);
+    assert(anim.current.anim_frame_a == 23u);
+    assert(anim.current.emote == SPIDER_EMOTE_SHY);
+    /* Pre-pounce wiggle & aerial pounce in ACT_FEED_HUNT */
+    w.slots[3].activity = ACT_FEED_HUNT;
+    w.slots[3].activity_dur_ms = 2600u;
+    w.slots[3].activity_ms = 1300u;
+    tarantula_anim_init(&anim, &w.slots[3]);
+    assert(anim.current.anim_frame_a == 16u || anim.current.anim_frame_a == 17u);
+    w.slots[3].activity_ms = 2130u;
+    tarantula_anim_init(&anim, &w.slots[3]);
+    assert(anim.current.anim_frame_a >= 18u && anim.current.anim_frame_a <= 20u);
+    assert(anim.current.air_height > 15.0f && anim.current.body_y < 156.0f);
 
     /* Input flow & wake swallow */
     tarantula_world_init(&w, 999u);
@@ -343,7 +654,9 @@ static void test_anim_blending_and_input_flow(void)
     assert(w.slots[w.active_slot].activity == ACT_INTERACT_GROOM ||
            w.slots[w.active_slot].activity == ACT_INTERACT_SILK ||
            w.slots[w.active_slot].activity == ACT_INTERACT_WALK ||
-           w.slots[w.active_slot].activity == ACT_INTERACT_SHY);
+           w.slots[w.active_slot].activity == ACT_INTERACT_SHY ||
+           w.slots[w.active_slot].activity == ACT_INTERACT_BUTT_RUB ||
+           w.slots[w.active_slot].activity == ACT_INTERACT_THREAT);
 
     /* DOWN short press opens P3 floating HUD, 4s auto-hide returns to P2 */
     w.slots[w.active_slot].activity = ACT_IDLE;
@@ -460,6 +773,7 @@ int main(void)
     test_36_eat_show_combinations_and_molt_reveal();
     test_travel_multi_slot_poweroff_and_collectibles();
     test_nvs_dual_slot_crc32_recovery();
+    test_48_relics_replayability_mood_and_dblclick();
     test_anim_blending_and_input_flow();
     test_multi_wifi_list_and_url_decode();
     printf("test_tarantula_core: PASS\n");

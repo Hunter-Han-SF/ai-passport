@@ -1,0 +1,76 @@
+{
+  "source": "pinktoe",
+  "anchor": [480, 425],
+  "rest_z": 40,
+  "body": [
+    {
+      "id": "abdomen",
+      "z": 0,
+      "polygon": [[470, 330], [455, 280], [460, 220], [485, 170], [540, 140], [610, 138], [670, 155], [725, 170],
+                  [775, 205], [797, 260], [798, 318], [775, 392], [720, 405], [665, 415], [610, 395], [565, 365], [515, 345]]
+    },
+    {
+      "id": "carapace",
+      "z": 50,
+      "polygon": [[395, 345], [430, 325], [490, 318], [560, 322], [610, 345], [640, 385], [650, 430], [635, 470],
+                  [600, 495], [560, 505], [520, 500], [480, 505], [440, 498], [405, 480], [380, 450], [372, 410], [378, 375]]
+    }
+  ],
+  "limbs": [
+    {
+      "id": "L4",
+      "z": 5,
+      "note": "raised leg: only one foreshortened segment is visible behind the carapace",
+      "points": [[492, 345], [488, 205]],
+      "radii": [42, 36]
+    },
+    {
+      "id": "L3",
+      "z": 20,
+      "note": "hand-authored: the knee bulge is on top, the stretch down to (272,470) is hidden under L2; lower points follow the measured ink centreline",
+      "points": [[386, 312], [348, 296], [335, 395], [272, 470], [215, 600], [190, 636], [168, 704]],
+      "radii": [34, 36, 30, 40, 34, 30, 23]
+    },
+    {
+      "id": "L2",
+      "z": 21,
+      "note": "hand-authored: teal femur points up-left to the knee, then the leg runs down-left",
+      "points": [[405, 448], [276, 368], [212, 432], [168, 492], [121, 548]],
+      "radii": [32, 35, 30, 25, 19]
+    },
+    {
+      "id": "R2",
+      "z": 22,
+      "points": [[547.0, 404.5], [678.8, 555.8], [712.7, 651.7], [747.4, 743.4]],
+      "radii": [27.8, 27.8, 23.2, 20.4]
+    },
+    {
+      "id": "L1",
+      "z": 23,
+      "note": "root moved to where the femur emerges from behind the left palp, so the hidden stretch stays put",
+      "points": [[400, 490], [347.8, 518.2], [315.5, 635.3], [312.3, 658.8]],
+      "radii": [30.6, 30.6, 19.6, 19.8]
+    },
+    {
+      "id": "R3",
+      "z": 2,
+      "note": "root moved to where the leg emerges from under the abdomen",
+      "points": [[700, 375], [769.4, 417.0], [865.7, 526.5], [898.2, 541.6]],
+      "radii": [34, 26.8, 14.8, 13.0]
+    },
+    {
+      "id": "R4",
+      "z": 1,
+      "note": "root moved to the knee bulge that overlaps the abdomen",
+      "points": [[668, 290], [737.4, 252.2], [853.3, 221.3], [874.6, 205.6]],
+      "radii": [44, 44.9, 19.0, 21.2]
+    },
+    {
+      "id": "R1",
+      "z": 45,
+      "note": "root moved below the carapace fur so the right palp stays in the base layer",
+      "points": [[552, 522], [557.4, 659.3], [561.8, 824.3], [558.5, 850.9]],
+      "radii": [30.8, 30.8, 21.0, 24.2]
+    }
+  ]
+}

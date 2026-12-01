@@ -10,7 +10,7 @@
 #define MOLT_BACK_DURATION_MS   3400u
 #define MOLT_REVEAL_DURATION_MS 3400u
 #define TRAVEL_DEPART_MS        2400u
-#define AUTO_TRAVEL_IDLE_SEC    900u
+#define AUTO_TRAVEL_IDLE_SEC    180u
 
 static uint8_t clamp_u8(int v, int lo, int hi)
 {
@@ -37,7 +37,7 @@ uint32_t tarantula_rng_range(tarantula_world_t *w, uint32_t lo, uint32_t hi_incl
     return lo + (tarantula_rng_next(w) % span);
 }
 
-static const species_meta_t s_species_meta[3] = {
+static const species_meta_t s_species_meta[SPIDER_SPECIES_COUNT] = {
     [SPIDER_SPECIES_PINKTOE] = {
         .name = "安的列斯粉趾",
         .habitat_name = "树冠苔枝",
@@ -65,12 +65,22 @@ static const species_meta_t s_species_meta[3] = {
         .abdomen_rgb = 0xDC6B24u,
         .accent_rgb = 0x52C4B0u,
     },
+    [SPIDER_SPECIES_JUMPING] = {
+        .name = "黑丝绒跳蛛",
+        .habitat_name = "露珠蕨叶",
+        .scientific_name = "Phidippus audax",
+        .leg_rgb = 0x26262Au,
+        .carapace_rgb = 0x1E1F24u,
+        .abdomen_rgb = 0x1A1B20u,
+        .accent_rgb = 0x4EC498u,
+    },
 };
 
 static const char *const s_habitat_names[TARANTULA_SLOT_COUNT] = {
     "树冠苔枝",
     "暖沙树洞",
     "枯藤丝谷",
+    "露珠蕨叶",
 };
 
 static const char *const s_personality_names[4] = {
@@ -94,34 +104,71 @@ static const char *const s_pack_names[TRAVEL_DUR_COUNT] = {
     "20分钟",
 };
 
+static const uint8_t s_feeder_hunger_gain[TARANTULA_FEEDER_COUNT] = { 18, 28, 24, 26 };
+static const uint8_t s_feeder_molt_gain[TARANTULA_FEEDER_COUNT]   = { 25, 34, 40, 34 };
+static const uint8_t s_feeder_mood_gain[TARANTULA_FEEDER_COUNT]   = {  8, 10,  9, 15 };
+
 static const treasure_meta_t s_treasures[TARANTULA_TREASURE_COUNT] = {
+    /* Classic Woodland Chapter 1 (0..23): preserved IDs for lossless save compatibility */
     /* Common (0..9) */
-    { "露珠琥珀",   "★ 普通",   TREASURE_COMMON,    0xE8B954u },
-    { "松针书签",   "★ 普通",   TREASURE_COMMON,    0x6BA368u },
-    { "干苔小帽",   "★ 普通",   TREASURE_COMMON,    0x88AF6Au },
-    { "橡果铃铛",   "★ 普通",   TREASURE_COMMON,    0xB67D4Bu },
-    { "萤光菌片",   "★ 普通",   TREASURE_COMMON,    0x7AD9B8u },
-    { "白桦树皮卷", "★ 普通",   TREASURE_COMMON,    0xDFCFAEu },
-    { "风铃草籽",   "★ 普通",   TREASURE_COMMON,    0x9888CCu },
-    { "溪流鹅卵石", "★ 普通",   TREASURE_COMMON,    0x92A2A8u },
-    { "薄荷干叶",   "★ 普通",   TREASURE_COMMON,    0x6DC098u },
-    { "月光蛛丝球", "★ 普通",   TREASURE_COMMON,    0xECE8E2u },
+    { "露珠琥珀",   "★ 普通",   TREASURE_COMMON,    TARANTULA_SPECIES_ANY,  0xE8B954u },
+    { "松针书签",   "★ 普通",   TREASURE_COMMON,    TARANTULA_SPECIES_ANY,  0x6BA368u },
+    { "干苔小帽",   "★ 普通",   TREASURE_COMMON,    TARANTULA_SPECIES_ANY,  0x88AF6Au },
+    { "橡果铃铛",   "★ 普通",   TREASURE_COMMON,    TARANTULA_SPECIES_ANY,  0xB67D4Bu },
+    { "萤光菌片",   "★ 普通",   TREASURE_COMMON,    TARANTULA_SPECIES_ANY,  0x7AD9B8u },
+    { "白桦树皮卷", "★ 普通",   TREASURE_COMMON,    TARANTULA_SPECIES_ANY,  0xDFCFAEu },
+    { "风铃草籽",   "★ 普通",   TREASURE_COMMON,    TARANTULA_SPECIES_ANY,  0x9888CCu },
+    { "溪流鹅卵石", "★ 普通",   TREASURE_COMMON,    TARANTULA_SPECIES_ANY,  0x92A2A8u },
+    { "薄荷干叶",   "★ 普通",   TREASURE_COMMON,    TARANTULA_SPECIES_ANY,  0x6DC098u },
+    { "月光蛛丝球", "★ 普通",   TREASURE_COMMON,    TARANTULA_SPECIES_ANY,  0xECE8E2u },
     /* Rare (10..18) */
-    { "银杏金扇",   "★★ 稀有",  TREASURE_RARE,      0xF0C042u },
-    { "琉璃蝉蜕",   "★★ 稀有",  TREASURE_RARE,      0x7CC8D4u },
-    { "红枫蜡印",   "★★ 稀有",  TREASURE_RARE,      0xD95944u },
-    { "紫晶碎石",   "★★ 稀有",  TREASURE_RARE,      0xA86ED6u },
-    { "星屑松果",   "★★ 稀有",  TREASURE_RARE,      0xA4764Cu },
-    { "蜂蜡微章",   "★★ 稀有",  TREASURE_RARE,      0xE4A83Cu },
-    { "蓝羽微翎",   "★★ 稀有",  TREASURE_RARE,      0x5C98DCu },
-    { "古藤年轮片", "★★ 稀有",  TREASURE_RARE,      0x946E4Au },
-    { "珍珠贝壳扣", "★★ 稀有",  TREASURE_RARE,      0xE8D8CCu },
+    { "银杏金扇",   "★★ 稀有",  TREASURE_RARE,      TARANTULA_SPECIES_ANY,  0xF0C042u },
+    { "琉璃蝉蜕",   "★★ 稀有",  TREASURE_RARE,      TARANTULA_SPECIES_ANY,  0x7CC8D4u },
+    { "红枫蜡印",   "★★ 稀有",  TREASURE_RARE,      TARANTULA_SPECIES_ANY,  0xD95944u },
+    { "紫晶碎石",   "★★ 稀有",  TREASURE_RARE,      TARANTULA_SPECIES_ANY,  0xA86ED6u },
+    { "星屑松果",   "★★ 稀有",  TREASURE_RARE,      TARANTULA_SPECIES_ANY,  0xA4764Cu },
+    { "蜂蜡微章",   "★★ 稀有",  TREASURE_RARE,      TARANTULA_SPECIES_ANY,  0xE4A83Cu },
+    { "蓝羽微翎",   "★★ 稀有",  TREASURE_RARE,      TARANTULA_SPECIES_ANY,  0x5C98DCu },
+    { "古藤年轮片", "★★ 稀有",  TREASURE_RARE,      TARANTULA_SPECIES_ANY,  0x946E4Au },
+    { "珍珠贝壳扣", "★★ 稀有",  TREASURE_RARE,      TARANTULA_SPECIES_ANY,  0xE8D8CCu },
     /* Legendary (19..23) */
-    { "秘境晨曦泪", "★★★ 传说", TREASURE_LEGENDARY, 0xF7D774u },
-    { "翡翠甲虫壳", "★★★ 传说", TREASURE_LEGENDARY, 0x38B884u },
-    { "千年树心珀", "★★★ 传说", TREASURE_LEGENDARY, 0xE67E30u },
-    { "彩虹丝绒茧", "★★★ 传说", TREASURE_LEGENDARY, 0xE882B4u },
-    { "星夜怀表盖", "★★★ 传说", TREASURE_LEGENDARY, 0x6B84C8u },
+    { "秘境晨曦泪", "★★★ 传说", TREASURE_LEGENDARY, TARANTULA_SPECIES_ANY,  0xF7D774u },
+    { "翡翠甲虫壳", "★★★ 传说", TREASURE_LEGENDARY, TARANTULA_SPECIES_ANY,  0x38B884u },
+    { "千年树心珀", "★★★ 传说", TREASURE_LEGENDARY, TARANTULA_SPECIES_ANY,  0xE67E30u },
+    { "彩虹丝绒茧", "★★★ 传说", TREASURE_LEGENDARY, TARANTULA_SPECIES_ANY,  0xE882B4u },
+    { "星夜怀表盖", "★★★ 传说", TREASURE_LEGENDARY, TARANTULA_SPECIES_ANY,  0x6B84C8u },
+
+    /* Page 5 (24..29): Canopy Rainforest — Pinktoe favored */
+    { "凤梨花萼",   "★ 普通",   TREASURE_COMMON,    SPIDER_SPECIES_PINKTOE, 0xE87A96u },
+    { "气生兰根",   "★ 普通",   TREASURE_COMMON,    SPIDER_SPECIES_PINKTOE, 0x8CC47Eu },
+    { "雨林藤环",   "★ 普通",   TREASURE_COMMON,    SPIDER_SPECIES_PINKTOE, 0x6EA468u },
+    { "紫霞蝶翼",   "★★ 稀有",  TREASURE_RARE,      SPIDER_SPECIES_PINKTOE, 0xB47EE0u },
+    { "树蛙露杯",   "★★ 稀有",  TREASURE_RARE,      SPIDER_SPECIES_PINKTOE, 0x5EC8A8u },
+    { "绯羽冠冕",   "★★★ 传说", TREASURE_LEGENDARY, SPIDER_SPECIES_PINKTOE, 0xF284A8u },
+
+    /* Page 6 (30..35): Warm Burrow — Redknee favored */
+    { "红陶砂砾",   "★ 普通",   TREASURE_COMMON,    SPIDER_SPECIES_REDKNEE, 0xD47848u },
+    { "仙人掌刺",   "★ 普通",   TREASURE_COMMON,    SPIDER_SPECIES_REDKNEE, 0x8EB462u },
+    { "枯木树瘤",   "★ 普通",   TREASURE_COMMON,    SPIDER_SPECIES_REDKNEE, 0x9E7248u },
+    { "曜石碎片",   "★★ 稀有",  TREASURE_RARE,      SPIDER_SPECIES_REDKNEE, 0x585E78u },
+    { "金沙蜥鳞",   "★★ 稀有",  TREASURE_RARE,      SPIDER_SPECIES_REDKNEE, 0xE89A3Cu },
+    { "烈阳图腾币", "★★★ 传说", TREASURE_LEGENDARY, SPIDER_SPECIES_REDKNEE, 0xF2A838u },
+
+    /* Page 7 (36..41): Dry Vine Silk Valley — GBB favored */
+    { "蓝蓟干花",   "★ 普通",   TREASURE_COMMON,    SPIDER_SPECIES_GBB,     0x5A88D6u },
+    { "荆棘丝梭",   "★ 普通",   TREASURE_COMMON,    SPIDER_SPECIES_GBB,     0xA68662u },
+    { "风化螺壳",   "★ 普通",   TREASURE_COMMON,    SPIDER_SPECIES_GBB,     0xD8C6ACu },
+    { "青金石粒",   "★★ 稀有",  TREASURE_RARE,      SPIDER_SPECIES_GBB,     0x386EC8u },
+    { "琥珀丝坠",   "★★ 稀有",  TREASURE_RARE,      SPIDER_SPECIES_GBB,     0xE27A2Eu },
+    { "孔雀蓝晶簇", "★★★ 传说", TREASURE_LEGENDARY, SPIDER_SPECIES_GBB,     0x34B8B0u },
+
+    /* Page 8 (42..47): Sunlit Dewy Fern — Black Velvet Jumping Spider favored */
+    { "四叶酢浆",   "★ 普通",   TREASURE_COMMON,    SPIDER_SPECIES_JUMPING, 0x68B86Cu },
+    { "蒲公英伞",   "★ 普通",   TREASURE_COMMON,    SPIDER_SPECIES_JUMPING, 0xEEEAE0u },
+    { "野莓干果",   "★ 普通",   TREASURE_COMMON,    SPIDER_SPECIES_JUMPING, 0xD45264u },
+    { "瓢虫红壳",   "★★ 稀有",  TREASURE_RARE,      SPIDER_SPECIES_JUMPING, 0xE04E44u },
+    { "朝露棱镜",   "★★ 稀有",  TREASURE_RARE,      SPIDER_SPECIES_JUMPING, 0x84D2ECu },
+    { "森之精灵铃", "★★★ 传说", TREASURE_LEGENDARY, SPIDER_SPECIES_JUMPING, 0xF4D068u },
 };
 
 static const char *const s_dest_names[TARANTULA_DEST_COUNT] = {
@@ -176,6 +223,25 @@ static void slot_reset_egg(tarantula_world_t *w, uint8_t idx, uint8_t species)
     s->activity = ACT_IDLE;
 }
 
+static void slot_init_jumping_adult(tarantula_world_t *w, uint8_t idx)
+{
+    spider_slot_t *s = &w->slots[idx];
+    memset(s, 0, sizeof(*s));
+    s->species = SPIDER_SPECIES_JUMPING;
+    s->stage = STAGE_ADULT;
+    s->personality = PERSONALITY_CURIOUS;
+    s->molt_count = 3u;
+    s->revealed = 1u;
+    s->hunger = 82u;
+    s->humidity = 78u;
+    s->silk = 45u;
+    s->molt_progress = 100u;
+    s->mood = 92u;
+    s->ornament_id = -1;
+    s->activity = ACT_IDLE;
+    w->codex_ever_mask |= (uint8_t)(1u << SPIDER_SPECIES_JUMPING);
+}
+
 void tarantula_world_init(tarantula_world_t *w, uint32_t seed)
 {
     memset(w, 0, sizeof(*w));
@@ -203,9 +269,11 @@ void tarantula_world_init(tarantula_world_t *w, uint32_t seed)
         order[i] = order[j];
         order[j] = tmp;
     }
-    for (uint8_t i = 0; i < TARANTULA_SLOT_COUNT; ++i) {
+    for (uint8_t i = 0; i < 3u; ++i) {
         slot_reset_egg(w, i, order[i]);
     }
+    /* Slot 3 (Dewy Fern) is fixed to the Black Velvet Jumping Spider (adult directly on hatch) */
+    slot_reset_egg(w, 3u, SPIDER_SPECIES_JUMPING);
 }
 
 bool tarantula_hatch_slot(tarantula_world_t *w, uint8_t slot_idx)
@@ -215,13 +283,26 @@ bool tarantula_hatch_slot(tarantula_world_t *w, uint8_t slot_idx)
     w->active_slot = slot_idx;
     w->first_boot_done = 1;
     if (s->stage != STAGE_EGG) return false;
-    s->stage = STAGE_SLING;
-    s->molt_count = 0; /* 0/3 molts completed; 3 molts from sling -> adult */
-    s->hunger = 76;
-    s->humidity = 72;
-    s->silk = 36;
-    s->mood = 86;
-    s->molt_progress = 0;
+    if (s->species == SPIDER_SPECIES_JUMPING) {
+        /* Black Velvet Jumping Spider hatches directly as an adorable adult */
+        s->stage = STAGE_ADULT;
+        s->molt_count = 3u;
+        s->revealed = 1u;
+        s->molt_progress = 100u;
+        s->hunger = 82u;
+        s->humidity = 78u;
+        s->silk = 42u;
+        s->mood = 92u;
+        w->codex_ever_mask |= (uint8_t)(1u << SPIDER_SPECIES_JUMPING);
+    } else {
+        s->stage = STAGE_SLING;
+        s->molt_count = 0; /* 0/3 molts completed; 3 molts from sling -> adult */
+        s->hunger = 76;
+        s->humidity = 72;
+        s->silk = 36;
+        s->mood = 86;
+        s->molt_progress = 0;
+    }
     s->activity = ACT_INTERACT_WALK;
     s->activity_ms = 0;
     s->activity_dur_ms = INTERACT_DURATION_MS;
@@ -280,29 +361,37 @@ bool tarantula_interact_slot(tarantula_world_t *w, uint8_t slot_idx)
     if (s->stage == STAGE_EGG) return tarantula_hatch_slot(w, slot_idx);
     if (s->activity == ACT_TRAVEL_AWAY || s->activity == ACT_TRAVEL_RETURN_WAIT) return false;
 
-    s->mood = clamp_u8((int)s->mood + 5, 0, 100);
     s->auto_idle_sec = 0;
     if (slot_is_busy_for_action(s)) {
         /* Gentle petting during eating/molting increases mood without interrupting animation */
+        s->mood = clamp_u8((int)s->mood + 5, 0, 100);
         return true;
     }
 
-    static const uint8_t act_table[4][4] = {
-        [PERSONALITY_DOCILE]  = { ACT_INTERACT_GROOM, ACT_INTERACT_SILK,  ACT_INTERACT_WALK,  ACT_INTERACT_GROOM },
-        [PERSONALITY_GLUTTON] = { ACT_INTERACT_WALK,  ACT_INTERACT_GROOM, ACT_INTERACT_SILK,  ACT_INTERACT_WALK  },
-        [PERSONALITY_CURIOUS] = { ACT_INTERACT_WALK,  ACT_INTERACT_SILK,  ACT_INTERACT_GROOM, ACT_INTERACT_WALK  },
-        [PERSONALITY_SHY]     = { ACT_INTERACT_SHY,   ACT_INTERACT_GROOM, ACT_INTERACT_SILK,  ACT_INTERACT_SHY   },
+    static const uint8_t act_table[4][6] = {
+        [PERSONALITY_DOCILE]  = { ACT_INTERACT_GROOM, ACT_INTERACT_BUTT_RUB, ACT_INTERACT_SILK,
+                                  ACT_INTERACT_WALK,  ACT_INTERACT_GROOM,    ACT_INTERACT_BUTT_RUB },
+        [PERSONALITY_GLUTTON] = { ACT_INTERACT_WALK,  ACT_INTERACT_THREAT,   ACT_INTERACT_GROOM,
+                                  ACT_INTERACT_BUTT_RUB, ACT_INTERACT_SILK,  ACT_INTERACT_WALK },
+        [PERSONALITY_CURIOUS] = { ACT_INTERACT_WALK,  ACT_INTERACT_BUTT_RUB, ACT_INTERACT_THREAT,
+                                  ACT_INTERACT_SILK,  ACT_INTERACT_GROOM,    ACT_INTERACT_WALK },
+        [PERSONALITY_SHY]     = { ACT_INTERACT_SHY,   ACT_INTERACT_BUTT_RUB, ACT_INTERACT_GROOM,
+                                  ACT_INTERACT_SILK,  ACT_INTERACT_THREAT,   ACT_INTERACT_SHY },
     };
-    uint32_t pick = tarantula_rng_next(w) % 4u;
+    uint32_t pick = tarantula_rng_next(w) % 6u;
     s->activity = act_table[s->personality % 4u][pick];
     s->activity_ms = 0;
+    int mood_gain = 6;
     switch (s->activity) {
-    case ACT_INTERACT_WALK:  s->activity_dur_ms = 3200u; break;
-    case ACT_INTERACT_GROOM: s->activity_dur_ms = 2800u; break;
-    case ACT_INTERACT_SILK:  s->activity_dur_ms = 3200u; break;
-    case ACT_INTERACT_SHY:   s->activity_dur_ms = 2600u; break;
-    default:                 s->activity_dur_ms = INTERACT_DURATION_MS; break;
+    case ACT_INTERACT_WALK:     s->activity_dur_ms = 3200u; mood_gain = 6; break;
+    case ACT_INTERACT_GROOM:    s->activity_dur_ms = 2800u; mood_gain = 8; break;
+    case ACT_INTERACT_SILK:     s->activity_dur_ms = 3200u; mood_gain = 7; break;
+    case ACT_INTERACT_SHY:      s->activity_dur_ms = 2600u; mood_gain = 6; break;
+    case ACT_INTERACT_BUTT_RUB: s->activity_dur_ms = 3600u; mood_gain = 8; break;
+    case ACT_INTERACT_THREAT:   s->activity_dur_ms = 2800u; mood_gain = 6; break;
+    default:                    s->activity_dur_ms = INTERACT_DURATION_MS; break;
     }
+    s->mood = clamp_u8((int)s->mood + mood_gain, 0, 100);
     if (s->activity == ACT_INTERACT_SILK) {
         s->silk = clamp_u8((int)s->silk + 10, 0, 100);
     }
@@ -334,33 +423,76 @@ uint32_t tarantula_travel_duration_sec(travel_pack_t dur_opt)
     return k_durs[(uint8_t)dur_opt < TRAVEL_DUR_COUNT ? (uint8_t)dur_opt : 0u];
 }
 
-static uint8_t pick_travel_treasure(tarantula_world_t *w, travel_pack_t pack)
+static uint8_t draw_weighted_treasure(tarantula_world_t *w, const uint16_t weights[TARANTULA_TREASURE_COUNT])
 {
-    (void)pack;
-    uint32_t roll = tarantula_rng_next(w) % 100u;
-    uint32_t lo = 0, hi = 9;
-    if (roll < 14u) {
-        lo = 19;
-        hi = 23;
-    } else if (roll < 46u) {
-        lo = 10;
-        hi = 18;
+    uint32_t total = 0u;
+    for (uint8_t i = 0; i < TARANTULA_TREASURE_COUNT; ++i) {
+        total += weights[i];
     }
-    /* Slightly favor unowned treasures inside the chosen rarity band */
-    for (int attempt = 0; attempt < 3; ++attempt) {
-        uint8_t candidate = (uint8_t)tarantula_rng_range(w, lo, hi);
-        if ((w->owned_treasures_mask & (1u << candidate)) == 0u) {
-            return candidate;
+    if (total == 0u) return 0u;
+    uint32_t pick = tarantula_rng_next(w) % total;
+    uint32_t acc = 0u;
+    for (uint8_t i = 0; i < TARANTULA_TREASURE_COUNT; ++i) {
+        acc += weights[i];
+        if (pick < acc) return i;
+    }
+    return 0u;
+}
+
+static uint8_t pick_travel_treasure(tarantula_world_t *w, uint8_t species, travel_pack_t pack, uint32_t trip_count)
+{
+    static const uint8_t k_leg_pct[TRAVEL_DUR_COUNT]  = {  6u, 12u, 20u, 30u };
+    static const uint8_t k_rare_pct[TRAVEL_DUR_COUNT] = { 26u, 36u, 44u, 48u };
+    uint8_t p_idx = ((uint8_t)pack < TRAVEL_DUR_COUNT) ? (uint8_t)pack : 0u;
+    uint32_t roll = tarantula_rng_next(w) % 100u;
+
+    uint8_t target_rarity = TREASURE_COMMON;
+    if (roll < k_leg_pct[p_idx]) {
+        target_rarity = TREASURE_LEGENDARY;
+    } else if (roll < (uint32_t)k_leg_pct[p_idx] + (uint32_t)k_rare_pct[p_idx]) {
+        target_rarity = TREASURE_RARE;
+    }
+
+    uint16_t weights[TARANTULA_TREASURE_COUNT];
+    uint16_t unowned_weights[TARANTULA_TREASURE_COUNT];
+    uint32_t unowned_total = 0u;
+    for (uint8_t i = 0; i < TARANTULA_TREASURE_COUNT; ++i) {
+        if (s_treasures[i].rarity == target_rarity) {
+            uint16_t wt = (s_treasures[i].favored_species == species) ? 4u : 1u;
+            weights[i] = wt;
+            if ((w->owned_treasures_mask & (UINT64_C(1) << i)) == 0u) {
+                unowned_weights[i] = wt;
+                unowned_total += wt;
+            } else {
+                unowned_weights[i] = 0u;
+            }
+        } else {
+            weights[i] = 0u;
+            unowned_weights[i] = 0u;
         }
     }
-    return (uint8_t)tarantula_rng_range(w, lo, hi);
+
+    /* Every 5th trip guarantees an unowned relic inside the rolled rarity tier if any remains */
+    if (((trip_count + 1u) % 5u) == 0u && unowned_total > 0u) {
+        return draw_weighted_treasure(w, unowned_weights);
+    }
+
+    /* Otherwise favor unowned treasures across up to 4 weighted draws */
+    uint8_t last = 0u;
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        last = draw_weighted_treasure(w, weights);
+        if ((w->owned_treasures_mask & (UINT64_C(1) << last)) == 0u) {
+            return last;
+        }
+    }
+    return last;
 }
 
 static void prepare_pending_loot(tarantula_world_t *w, spider_slot_t *s)
 {
     s->pending_dest = (uint8_t)(tarantula_rng_next(w) % TARANTULA_DEST_COUNT);
     s->pending_note = (uint8_t)(tarantula_rng_next(w) % 3u);
-    s->pending_treasure = pick_travel_treasure(w, (travel_pack_t)s->travel_pack);
+    s->pending_treasure = pick_travel_treasure(w, s->species, (travel_pack_t)s->travel_pack, s->trip_count);
 }
 
 bool tarantula_depart_travel(tarantula_world_t *w, uint8_t slot_idx, travel_pack_t pack, int64_t now_unix)
@@ -390,8 +522,8 @@ bool tarantula_claim_travel_return(tarantula_world_t *w, uint8_t slot_idx, trave
     if (s->activity != ACT_TRAVEL_RETURN_WAIT) return false;
 
     uint8_t tid = s->pending_treasure < TARANTULA_TREASURE_COUNT ? s->pending_treasure : 0;
-    bool is_new = (w->owned_treasures_mask & (1u << tid)) == 0u;
-    w->owned_treasures_mask |= (1u << tid);
+    bool is_new = (w->owned_treasures_mask & (UINT64_C(1) << tid)) == 0u;
+    w->owned_treasures_mask |= (UINT64_C(1) << tid);
     if (w->treasure_counts[tid] < 9999u) {
         w->treasure_counts[tid]++;
     }
@@ -399,7 +531,7 @@ bool tarantula_claim_travel_return(tarantula_world_t *w, uint8_t slot_idx, trave
     if (s->ornament_id < 0) {
         s->ornament_id = (int8_t)tid;
     }
-    s->mood = clamp_u8((int)s->mood + 18, 0, 100);
+    s->mood = clamp_u8((int)s->mood + (is_new ? 22 : 16), 0, 100);
     s->activity = ACT_IDLE;
     s->activity_ms = 0;
     s->activity_dur_ms = 0;
@@ -424,7 +556,7 @@ bool tarantula_set_ornament(tarantula_world_t *w, uint8_t slot_idx, int8_t treas
         return true;
     }
     if (treasure_id >= TARANTULA_TREASURE_COUNT) return false;
-    if ((w->owned_treasures_mask & (1u << (uint8_t)treasure_id)) == 0u) return false;
+    if ((w->owned_treasures_mask & (UINT64_C(1) << (uint8_t)treasure_id)) == 0u) return false;
     w->slots[slot_idx].ornament_id = treasure_id;
     return true;
 }
@@ -444,18 +576,15 @@ int tarantula_find_next_home_slot(const tarantula_world_t *w, uint8_t from_slot)
 
 static void settle_feeding(tarantula_world_t *w, spider_slot_t *s)
 {
-    static const uint8_t hunger_gain[TARANTULA_FEEDER_COUNT] = { 18, 28, 24, 26 };
-    static const uint8_t molt_gain[TARANTULA_FEEDER_COUNT]   = { 25, 34, 40, 34 };
-    static const uint8_t mood_gain[TARANTULA_FEEDER_COUNT]   = {  8, 10,  9, 15 };
     uint8_t f = s->feeder < TARANTULA_FEEDER_COUNT ? s->feeder : 0;
 
-    s->hunger = clamp_u8((int)s->hunger + hunger_gain[f], 0, 100);
+    s->hunger = clamp_u8((int)s->hunger + s_feeder_hunger_gain[f], 0, 100);
     if (s->stage < STAGE_ADULT) {
-        s->molt_progress = clamp_u8((int)s->molt_progress + molt_gain[f], 0, 100);
+        s->molt_progress = clamp_u8((int)s->molt_progress + s_feeder_molt_gain[f], 0, 100);
     } else {
         s->molt_progress = 100u;
     }
-    s->mood = clamp_u8((int)s->mood + mood_gain[f], 0, 100);
+    s->mood = clamp_u8((int)s->mood + s_feeder_mood_gain[f], 0, 100);
     s->silk = clamp_u8((int)s->silk + (s->eat_variant == 0 ? 14 : 8), 0, 100);
     s->feed_count++;
 
@@ -476,7 +605,7 @@ static void complete_molt(tarantula_world_t *w, spider_slot_t *s)
         s->stage = STAGE_ADULT;
         s->revealed = 1u;
         s->molt_progress = 100u;
-        w->codex_ever_mask |= (uint8_t)(1u << (s->species % 3u));
+        w->codex_ever_mask |= (uint8_t)(1u << (s->species % SPIDER_SPECIES_COUNT));
     } else if (s->molt_count == 2u) {
         s->stage = STAGE_JUVENILE;
         s->molt_progress = 0u;
@@ -536,6 +665,8 @@ void tarantula_step_anim_ms(tarantula_world_t *w, uint32_t dt_ms)
         case ACT_INTERACT_SILK:
         case ACT_INTERACT_WALK:
         case ACT_INTERACT_SHY:
+        case ACT_INTERACT_BUTT_RUB:
+        case ACT_INTERACT_THREAT:
             s->activity = ACT_IDLE;
             s->activity_ms = 0;
             s->activity_dur_ms = 0;
@@ -595,6 +726,16 @@ void tarantula_tick_1s(tarantula_world_t *w, int64_t now_unix)
                 (tarantula_rng_next(w) % 60u) == 0u) {
                 travel_pack_t opt = (travel_pack_t)(tarantula_rng_next(w) % TRAVEL_DUR_COUNT);
                 tarantula_depart_travel(w, i, opt, now_unix);
+            } else if (s->auto_idle_sec >= 30u && (s->auto_idle_sec % 30u) == 0u) {
+                /* Gentle spontaneous 3D desk-companion showcase without resetting idle timer */
+                static const uint8_t k_auto_acts[4] = {
+                    ACT_INTERACT_GROOM, ACT_INTERACT_BUTT_RUB, ACT_INTERACT_WALK, ACT_INTERACT_SILK
+                };
+                uint8_t next_act = k_auto_acts[tarantula_rng_next(w) % 4u];
+                s->activity = next_act;
+                s->activity_ms = 0;
+                s->activity_dur_ms = (next_act == ACT_INTERACT_BUTT_RUB) ? 3600u
+                                   : (next_act == ACT_INTERACT_GROOM) ? 2800u : 3200u;
             }
         }
     }
@@ -676,7 +817,7 @@ bool tarantula_is_frost_only(const tarantula_world_t *w)
 
 const species_meta_t *tarantula_species_meta(spider_species_t sp)
 {
-    return &s_species_meta[(uint8_t)sp < 3u ? (uint8_t)sp : 0u];
+    return &s_species_meta[(uint8_t)sp < SPIDER_SPECIES_COUNT ? (uint8_t)sp : 0u];
 }
 
 const char *tarantula_habitat_name(uint8_t slot_idx)
@@ -704,6 +845,16 @@ const char *tarantula_personality_name(spider_personality_t p)
 const char *tarantula_feeder_name(feeder_type_t f)
 {
     return s_feeder_names[(uint8_t)f < TARANTULA_FEEDER_COUNT ? (uint8_t)f : 0u];
+}
+
+uint8_t tarantula_feeder_hunger_gain(feeder_type_t f)
+{
+    return s_feeder_hunger_gain[(uint8_t)f < TARANTULA_FEEDER_COUNT ? (uint8_t)f : 0u];
+}
+
+uint8_t tarantula_feeder_mood_gain(feeder_type_t f)
+{
+    return s_feeder_mood_gain[(uint8_t)f < TARANTULA_FEEDER_COUNT ? (uint8_t)f : 0u];
 }
 
 const char *tarantula_pack_name(travel_pack_t p)
@@ -737,7 +888,7 @@ uint8_t tarantula_owned_treasure_count(const tarantula_world_t *w)
     if (!w) return 0u;
     uint8_t cnt = 0u;
     for (uint8_t i = 0; i < TARANTULA_TREASURE_COUNT; ++i) {
-        if (w->owned_treasures_mask & (1u << i)) cnt++;
+        if (w->owned_treasures_mask & (UINT64_C(1) << i)) cnt++;
     }
     return cnt;
 }
@@ -746,7 +897,7 @@ uint8_t tarantula_revealed_species_count(const tarantula_world_t *w)
 {
     if (!w) return 0u;
     uint8_t cnt = 0u;
-    for (uint8_t i = 0; i < 3u; ++i) {
+    for (uint8_t i = 0; i < SPIDER_SPECIES_COUNT; ++i) {
         if (w->codex_ever_mask & (1u << i)) cnt++;
     }
     return cnt;
@@ -790,6 +941,99 @@ bool tarantula_save_validate(const tarantula_save_blob_t *blob)
     return expected == blob->crc32;
 }
 
+bool tarantula_save_decode_any(const void *raw, size_t raw_len,
+                               tarantula_world_t *out_world, uint32_t *out_seq)
+{
+    if (!raw) return false;
+    if (raw_len == sizeof(tarantula_save_blob_t)) {
+        tarantula_save_blob_t v5;
+        memcpy(&v5, raw, sizeof(v5));
+        if (!tarantula_save_validate(&v5)) return false;
+        if (out_world) {
+            *out_world = v5.world;
+            out_world->save_seq = v5.seq;
+            if (out_world->active_slot >= TARANTULA_SLOT_COUNT) {
+                out_world->active_slot = 0u;
+            }
+        }
+        if (out_seq) *out_seq = v5.seq;
+        return true;
+    }
+    if (raw_len == sizeof(tarantula_save_blob_v4_t)) {
+        tarantula_save_blob_v4_t v4;
+        memcpy(&v4, raw, sizeof(v4));
+        if (v4.magic != TARANTULA_SAVE_MAGIC ||
+            v4.version != TARANTULA_SAVE_VERSION_V4 ||
+            v4.payload_size != (uint16_t)sizeof(tarantula_world_v4_t)) {
+            return false;
+        }
+        uint32_t expected = tarantula_crc32(&v4, offsetof(tarantula_save_blob_v4_t, crc32));
+        if (expected != v4.crc32) return false;
+        if (out_world) {
+            memset(out_world, 0, sizeof(*out_world));
+            out_world->active_slot = (v4.world.active_slot < TARANTULA_SLOT_COUNT) ? v4.world.active_slot : 0u;
+            out_world->first_boot_done = v4.world.first_boot_done;
+            out_world->screen_timeout_mode = v4.world.screen_timeout_mode;
+            out_world->brightness_level = v4.world.brightness_level;
+            out_world->sound_enabled = v4.world.sound_enabled;
+            out_world->weather = v4.world.weather;
+            out_world->temperature_c = v4.world.temperature_c;
+            out_world->weather_synced = v4.world.weather_synced;
+            out_world->time_synced = v4.world.time_synced;
+            out_world->month = v4.world.month;
+            out_world->hour = v4.world.hour;
+            out_world->minute = v4.world.minute;
+            out_world->sec_in_min = v4.world.sec_in_min;
+            out_world->codex_ever_mask = v4.world.codex_ever_mask;
+            out_world->owned_treasures_mask = (uint64_t)v4.world.owned_treasures_mask;
+            memcpy(out_world->treasure_counts, v4.world.treasure_counts, sizeof(v4.world.treasure_counts));
+            out_world->rng_state = v4.world.rng_state;
+            out_world->save_seq = v4.seq;
+            memcpy(out_world->slots, v4.world.slots, sizeof(v4.world.slots));
+        }
+        if (out_seq) *out_seq = v4.seq;
+        return true;
+    }
+    if (raw_len == sizeof(tarantula_save_blob_v3_t)) {
+        tarantula_save_blob_v3_t v3;
+        memcpy(&v3, raw, sizeof(v3));
+        if (v3.magic != TARANTULA_SAVE_MAGIC ||
+            v3.version != TARANTULA_SAVE_VERSION_V3 ||
+            v3.payload_size != (uint16_t)sizeof(tarantula_world_v3_t)) {
+            return false;
+        }
+        uint32_t expected = tarantula_crc32(&v3, offsetof(tarantula_save_blob_v3_t, crc32));
+        if (expected != v3.crc32) return false;
+        if (out_world) {
+            memset(out_world, 0, sizeof(*out_world));
+            out_world->active_slot = (v3.world.active_slot < 3u) ? v3.world.active_slot : 0u;
+            out_world->first_boot_done = v3.world.first_boot_done;
+            out_world->screen_timeout_mode = v3.world.screen_timeout_mode;
+            out_world->brightness_level = v3.world.brightness_level;
+            out_world->sound_enabled = v3.world.sound_enabled;
+            out_world->weather = v3.world.weather;
+            out_world->temperature_c = v3.world.temperature_c;
+            out_world->weather_synced = v3.world.weather_synced;
+            out_world->time_synced = v3.world.time_synced;
+            out_world->month = v3.world.month;
+            out_world->hour = v3.world.hour;
+            out_world->minute = v3.world.minute;
+            out_world->sec_in_min = v3.world.sec_in_min;
+            out_world->codex_ever_mask = v3.world.codex_ever_mask;
+            out_world->owned_treasures_mask = (uint64_t)v3.world.owned_treasures_mask;
+            memcpy(out_world->treasure_counts, v3.world.treasure_counts, sizeof(v3.world.treasure_counts));
+            out_world->rng_state = v3.world.rng_state;
+            out_world->save_seq = v3.seq;
+            memcpy(out_world->slots, v3.world.slots, sizeof(v3.world.slots));
+            /* Migrate slot 3 seamlessly as an already-adult Black Velvet Jumping Spider */
+            slot_init_jumping_adult(out_world, 3u);
+        }
+        if (out_seq) *out_seq = v3.seq;
+        return true;
+    }
+    return false;
+}
+
 bool tarantula_save_select_best(const tarantula_save_blob_t *a, bool a_valid_read,
                                 const tarantula_save_blob_t *b, bool b_valid_read,
                                 tarantula_world_t *out_world)
@@ -805,6 +1049,25 @@ bool tarantula_save_select_best(const tarantula_save_blob_t *a, bool a_valid_rea
     if (out_world) {
         *out_world = chosen->world;
         out_world->save_seq = chosen->seq;
+    }
+    return true;
+}
+
+bool tarantula_save_select_best_raw(const void *a_raw, size_t a_len,
+                                    const void *b_raw, size_t b_len,
+                                    tarantula_world_t *out_world)
+{
+    tarantula_world_t wa, wb;
+    uint32_t seq_a = 0u, seq_b = 0u;
+    bool ok_a = (a_raw && a_len > 0u) && tarantula_save_decode_any(a_raw, a_len, &wa, &seq_a);
+    bool ok_b = (b_raw && b_len > 0u) && tarantula_save_decode_any(b_raw, b_len, &wb, &seq_b);
+    if (!ok_a && !ok_b) return false;
+    if (out_world) {
+        if (ok_a && ok_b) {
+            *out_world = (seq_b > seq_a) ? wb : wa;
+        } else {
+            *out_world = ok_a ? wa : wb;
+        }
     }
     return true;
 }

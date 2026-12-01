@@ -49,6 +49,7 @@ static QueueHandle_t s_input_queue;
 static TaskHandle_t s_app_task;
 static volatile bool s_input_ready;
 static key_guard_t s_key_guard;
+static key_dbl_tracker_t s_key_trk;
 
 static uint32_t s_idle_ms;
 static bool s_dimmed;
@@ -139,19 +140,9 @@ static void apply_screen_power(bool wake_now)
     }
 }
 
-static ui_key_input_t map_key(bsp_btn_t btn, bsp_btn_ev_t ev)
+static ui_key_input_t map_key(bsp_btn_t btn, bsp_btn_ev_t ev, uint32_t now_ms)
 {
-    if (ev == BSP_BTN_LONG) {
-        if (btn == BSP_BTN_UP) return KEY_IN_UP_LONG;
-        if (btn == BSP_BTN_DOWN) return KEY_IN_DOWN_LONG;
-        if (btn == BSP_BTN_OK) return KEY_IN_OK_LONG;
-        return KEY_IN_OTHER;
-    }
-    if (ev != BSP_BTN_CLICK) return KEY_IN_OTHER;
-    if (btn == BSP_BTN_UP) return KEY_IN_UP_CLICK;
-    if (btn == BSP_BTN_DOWN) return KEY_IN_DOWN_CLICK;
-    if (btn == BSP_BTN_OK) return KEY_IN_OK_CLICK;
-    return KEY_IN_OTHER;
+    return tarantula_decode_btn_event(&s_key_trk, (uint8_t)btn, (uint8_t)ev, now_ms);
 }
 
 static void handle_effect(ui_effect_t eff)
@@ -222,6 +213,7 @@ static void app_task(void *arg)
     (void)arg;
     input_event_t ev;
     uint32_t last_tick_ms = (uint32_t)(esp_timer_get_time() / 1000LL);
+    uint8_t last_anim_slot = s_world.active_slot;
 
     for (;;) {
         bool got_key = (xQueueReceive(s_input_queue, &ev, pdMS_TO_TICKS(ANIM_TICK_MS)) == pdTRUE);
@@ -235,7 +227,7 @@ static void app_task(void *arg)
         int64_t now_unix = (unix_now > 1700000000LL) ? (int64_t)unix_now : 0;
 
         if (got_key) {
-            ui_key_input_t kin = map_key(ev.btn, ev.event);
+            ui_key_input_t kin = map_key(ev.btn, ev.event, now_ms);
             if (kin != KEY_IN_OTHER) {
                 bool was_off = s_panel_off || s_ui.display_off;
                 ui_effect_t eff = tarantula_ui_handle_key(&s_ui, &s_world, kin, now_unix);
@@ -243,12 +235,17 @@ static void app_task(void *arg)
                 if (!was_off) {
                     handle_effect(eff);
                 }
-            } else if ((s_panel_off || s_ui.display_off) && ev.event == BSP_BTN_DOUBLE) {
-                apply_screen_power(true);
             }
         } else {
             s_idle_ms += dt_ms;
             apply_screen_power(false);
+        }
+
+        if (s_world.active_slot != last_anim_slot) {
+            uint32_t keep_ms = s_anim.total_ms;
+            tarantula_anim_init(&s_anim, &s_world.slots[s_world.active_slot]);
+            s_anim.total_ms = keep_ms;
+            last_anim_slot = s_world.active_slot;
         }
 
         uint8_t prev_act = s_world.slots[s_world.active_slot].activity;

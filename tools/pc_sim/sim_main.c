@@ -39,6 +39,8 @@
 #define IDC_BTN_DOWN        104
 #define IDC_BTN_UP_LONG     105
 #define IDC_BTN_DOWN_LONG   106
+#define IDC_BTN_UP_DBL      107
+#define IDC_BTN_DOWN_DBL    108
 
 #define IDC_DBG_FF_1M       201
 #define IDC_DBG_FF_10M      202
@@ -51,9 +53,11 @@
 #define IDC_DBG_DAYPHASE    209
 
 #define IDC_FORM_SLING      310
-#define IDC_FORM_PINKTOE    311
-#define IDC_FORM_REDKNEE    312
-#define IDC_FORM_GBB        313
+#define IDC_FORM_JUV        311
+#define IDC_FORM_PINKTOE    312
+#define IDC_FORM_REDKNEE    313
+#define IDC_FORM_GBB        314
+#define IDC_FORM_JUMPING    315
 
 #define IDC_ACT_IDLE        401
 #define IDC_ACT_WALK        402
@@ -61,19 +65,21 @@
 #define IDC_ACT_SILK        404
 #define IDC_ACT_SHY         405
 #define IDC_ACT_MIST        406
-#define IDC_ACT_HUNT_0      407
-#define IDC_ACT_HUNT_1      408
-#define IDC_ACT_HUNT_2      409
-#define IDC_ACT_EAT_0       410
-#define IDC_ACT_EAT_1       411
-#define IDC_ACT_EAT_2       412
-#define IDC_ACT_MOLT_FULL   413
-#define IDC_ACT_MOLT_PREP   414
-#define IDC_ACT_MOLT_BACK   415
-#define IDC_ACT_MOLT_REV    416
-#define IDC_ACT_TR_DEPART   417
-#define IDC_ACT_TR_AWAY     418
-#define IDC_ACT_TR_RETURN   419
+#define IDC_ACT_BUTT_RUB    407
+#define IDC_ACT_THREAT      408
+#define IDC_ACT_HUNT_0      409
+#define IDC_ACT_HUNT_1      410
+#define IDC_ACT_HUNT_2      411
+#define IDC_ACT_EAT_0       412
+#define IDC_ACT_EAT_1       413
+#define IDC_ACT_EAT_2       414
+#define IDC_ACT_MOLT_FULL   415
+#define IDC_ACT_MOLT_PREP   416
+#define IDC_ACT_MOLT_BACK   417
+#define IDC_ACT_MOLT_REV    418
+#define IDC_ACT_TR_DEPART   419
+#define IDC_ACT_TR_AWAY     420
+#define IDC_ACT_TR_RETURN   421
 
 #define IDC_INFO_TEXT       501
 
@@ -216,13 +222,13 @@ static void init_save_paths(void)
     _snwprintf(s_save_b_path, MAX_PATH, L"%starantula_save_b.bin", exe_path);
 }
 
-static bool read_blob(const wchar_t *path, tarantula_save_blob_t *blob)
+static size_t read_blob_raw(const wchar_t *path, void *buf, size_t max_len)
 {
     FILE *f = _wfopen(path, L"rb");
-    if (!f) return false;
-    size_t n = fread(blob, 1, sizeof(*blob), f);
+    if (!f) return 0u;
+    size_t n = fread(buf, 1, max_len, f);
     fclose(f);
-    return n == sizeof(*blob);
+    return n;
 }
 
 static void sim_storage_save(void)
@@ -241,10 +247,11 @@ static void sim_storage_save(void)
 
 static bool sim_storage_load(void)
 {
-    tarantula_save_blob_t a, b;
-    bool ok_a = read_blob(s_save_a_path, &a);
-    bool ok_b = read_blob(s_save_b_path, &b);
-    return tarantula_save_select_best(&a, ok_a, &b, ok_b, &s_world);
+    uint8_t a[sizeof(tarantula_save_blob_t)];
+    uint8_t b[sizeof(tarantula_save_blob_t)];
+    size_t la = read_blob_raw(s_save_a_path, a, sizeof(a));
+    size_t lb = read_blob_raw(s_save_b_path, b, sizeof(b));
+    return tarantula_save_select_best_raw(a, la, b, lb, &s_world);
 }
 
 static void sim_invalidate_screen(void)
@@ -373,7 +380,7 @@ static void sync_codex_mask(void)
     uint8_t mask = 0u;
     for (uint8_t i = 0; i < TARANTULA_SLOT_COUNT; ++i) {
         if (s_world.slots[i].revealed) {
-            mask |= (uint8_t)(1u << (s_world.slots[i].species % 3u));
+            mask |= (uint8_t)(1u << (s_world.slots[i].species % SPIDER_SPECIES_COUNT));
         }
     }
     s_world.codex_ever_mask = mask;
@@ -381,6 +388,11 @@ static void sync_codex_mask(void)
 
 static void sim_set_form(int cmd)
 {
+    if (cmd == IDC_FORM_JUMPING) {
+        s_world.active_slot = 3u;
+    } else if (s_world.active_slot == 3u) {
+        s_world.active_slot = 0u;
+    }
     spider_slot_t *s = &s_world.slots[s_world.active_slot];
     if (s->stage == STAGE_EGG) {
         tarantula_hatch_slot(&s_world, s_world.active_slot);
@@ -393,11 +405,19 @@ static void sim_set_form(int cmd)
         s->activity_dur_ms = 0;
     }
     if (cmd == IDC_FORM_SLING) {
+        if (s->species == SPIDER_SPECIES_JUMPING) s->species = SPIDER_SPECIES_PINKTOE;
         s->stage = STAGE_SLING;
         s->molt_count = 0;
         s->molt_progress = 35;
         s->revealed = 0;
         sim_set_ascii_toast("FORM: SLING");
+    } else if (cmd == IDC_FORM_JUV) {
+        if (s->species == SPIDER_SPECIES_JUMPING) s->species = SPIDER_SPECIES_PINKTOE;
+        s->stage = STAGE_JUVENILE;
+        s->molt_count = 2;
+        s->molt_progress = 65;
+        s->revealed = 0;
+        sim_set_ascii_toast("FORM: JUVENILE");
     } else if (cmd == IDC_FORM_PINKTOE) {
         s->species = SPIDER_SPECIES_PINKTOE;
         s->stage = STAGE_ADULT;
@@ -419,7 +439,15 @@ static void sim_set_form(int cmd)
         s->molt_progress = 100;
         s->revealed = 1;
         sim_set_ascii_toast("FORM: GBB");
+    } else if (cmd == IDC_FORM_JUMPING) {
+        s->species = SPIDER_SPECIES_JUMPING;
+        s->stage = STAGE_ADULT;
+        s->molt_count = 3;
+        s->molt_progress = 100;
+        s->revealed = 1;
+        sim_set_ascii_toast("FORM: JUMPING");
     }
+    tarantula_anim_init(&s_anim, s);
     sync_codex_mask();
     sim_play_sfx(SFX_CLICK);
     s_dirty_save = true;
@@ -470,6 +498,18 @@ static void sim_preview_action(int cmd)
         s->activity_ms = 0;
         s->activity_dur_ms = 2400u;
         sim_play_sfx(SFX_MIST);
+        break;
+    case IDC_ACT_BUTT_RUB:
+        s->activity = ACT_INTERACT_BUTT_RUB;
+        s->activity_ms = 0;
+        s->activity_dur_ms = 3600u;
+        sim_play_sfx(SFX_CLICK);
+        break;
+    case IDC_ACT_THREAT:
+        s->activity = ACT_INTERACT_THREAT;
+        s->activity_ms = 0;
+        s->activity_dur_ms = 2800u;
+        sim_play_sfx(SFX_CLICK);
         break;
     case IDC_ACT_HUNT_0:
     case IDC_ACT_HUNT_1:
@@ -591,7 +631,7 @@ static void sim_debug_action(int cmd)
         uint8_t tid = 0;
         bool found = false;
         for (uint8_t i = 0; i < TARANTULA_TREASURE_COUNT; ++i) {
-            if ((s_world.owned_treasures_mask & (1UL << i)) == 0u) {
+            if ((s_world.owned_treasures_mask & (UINT64_C(1) << i)) == 0u) {
                 tid = i;
                 found = true;
                 break;
@@ -600,7 +640,7 @@ static void sim_debug_action(int cmd)
         if (!found) {
             tid = (uint8_t)(tarantula_rng_next(&s_world) % TARANTULA_TREASURE_COUNT);
         }
-        s_world.owned_treasures_mask |= (1UL << tid);
+        s_world.owned_treasures_mask |= (UINT64_C(1) << tid);
         s_world.treasure_counts[tid]++;
         snprintf(s_ui.toast_msg, sizeof(s_ui.toast_msg), "%s",
                  tarantula_treasure_meta(tid)->name);
@@ -728,6 +768,8 @@ static const char *act_name(uint8_t act)
     case ACT_INTERACT_SILK:      return "铺丝";
     case ACT_INTERACT_WALK:      return "漫步";
     case ACT_INTERACT_SHY:       return "害羞缩爪";
+    case ACT_INTERACT_BUTT_RUB:  return "转身搓屁股";
+    case ACT_INTERACT_THREAT:    return "威慑/擦眼";
     case ACT_MOLT_PREP_NEST:     return "铺蜕皮丝床";
     case ACT_MOLT_ON_BACK:       return "翻肚蜕皮中";
     case ACT_MOLT_REVEAL:        return "成体揭晓";
@@ -747,12 +789,13 @@ static void update_panel_info(void)
     char utf8[1400];
     int pos = snprintf(
         utf8, sizeof(utf8),
-        "页面: %s | 遗物: %u/24 | 图鉴: %u/3\r\n"
+        "页面: %s | 遗物: %u/%u | 图鉴: %u/4\r\n"
         "时间: %02u:%02u | 天气: %s %d°C | 遮罩: %s%s\r\n"
-        "动作: %s | 帧:%sF%u | 旋:%.0f° 缩:%.0f%%×%.0f%%\r\n"
+        "动作: %s | 3D帧:F%u | 腾空:%.0fpx | 1:1真3D\r\n"
         "----------------------------------------------------\r\n",
         page_name(s_ui.page),
         (unsigned)tarantula_owned_treasure_count(&s_world),
+        (unsigned)TARANTULA_TREASURE_COUNT,
         (unsigned)tarantula_revealed_species_count(&s_world),
         (unsigned)s_world.hour,
         (unsigned)s_world.minute,
@@ -761,11 +804,8 @@ static void update_panel_info(void)
         s_bezel_enabled ? "R30开" : "关",
         s_ui.display_off ? " [息屏]" : "",
         act_name(cur->activity),
-        p->use_molt_sprites ? "翻肚" : "",
         (unsigned)p->anim_frame_a,
-        (double)(p->yaw_rad * (180.0f / (float)M_PI)),
-        (double)((p->squash_x > 0.2f ? p->squash_x : 1.0f) * 100.0f),
-        (double)((p->squash_y > 0.2f ? p->squash_y : 1.0f) * 100.0f));
+        (double)p->air_height);
 
     for (uint8_t i = 0; i < TARANTULA_SLOT_COUNT && pos < (int)sizeof(utf8) - 120; ++i) {
         const spider_slot_t *s = &s_world.slots[i];
@@ -780,7 +820,7 @@ static void update_panel_info(void)
         }
         pos += snprintf(
             utf8 + pos, sizeof(utf8) - (size_t)pos,
-            "%s[%u] %s | %s (%s/%u/3蜕) | 饱%u 湿%u 蜕%u%% | %s%s\r\n",
+            "%s[%u] %s | %s (%s/%u/3蜕) | 饱%u 湿%u 心%u 蜕%u%% | %s%s\r\n",
             (i == s_world.active_slot) ? "▶ " : "  ",
             (unsigned)(i + 1u),
             tarantula_habitat_name(i),
@@ -789,6 +829,7 @@ static void update_panel_info(void)
             (unsigned)s->molt_count,
             (unsigned)s->hunger,
             (unsigned)s->humidity,
+            (unsigned)s->mood,
             (unsigned)s->molt_progress,
             act_name(s->activity),
             extra);
@@ -807,12 +848,14 @@ static LRESULT CALLBACK panel_wnd_proc(HWND hWnd, UINT uMsg, WPARAM wParam, LPAR
             int id = (int)LOWORD(wParam);
             if (id == IDC_BTN_UP) sim_dispatch_key(KEY_IN_UP_CLICK);
             else if (id == IDC_BTN_DOWN) sim_dispatch_key(KEY_IN_DOWN_CLICK);
+            else if (id == IDC_BTN_UP_DBL) sim_dispatch_key(KEY_IN_UP_DOUBLE);
+            else if (id == IDC_BTN_DOWN_DBL) sim_dispatch_key(KEY_IN_DOWN_DOUBLE);
             else if (id == IDC_BTN_UP_LONG) sim_dispatch_key(KEY_IN_UP_LONG);
             else if (id == IDC_BTN_DOWN_LONG) sim_dispatch_key(KEY_IN_DOWN_LONG);
             else if (id == IDC_BTN_OK_CLICK) sim_dispatch_key(KEY_IN_OK_CLICK);
             else if (id == IDC_BTN_OK_LONG) sim_dispatch_key(KEY_IN_OK_LONG);
             else if (id >= IDC_DBG_FF_1M && id <= IDC_DBG_DAYPHASE) sim_debug_action(id);
-            else if (id >= IDC_FORM_SLING && id <= IDC_FORM_GBB) sim_set_form(id);
+            else if (id >= IDC_FORM_SLING && id <= IDC_FORM_JUMPING) sim_set_form(id);
             else if (id >= IDC_ACT_IDLE && id <= IDC_ACT_TR_RETURN) sim_preview_action(id);
             update_panel_info();
             SetFocus(hWnd);
@@ -856,7 +899,7 @@ static void create_control_panel(void)
                             L"Microsoft YaHei UI");
 
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-    RECT rc = { 0, 0, 468, 792 };
+    RECT rc = { 0, 0, 468, 822 };
     AdjustWindowRectEx(&rc, style, FALSE, 0);
 
     s_hwnd_panel = CreateWindowExW(
@@ -866,62 +909,68 @@ static void create_control_panel(void)
 
     int y = 8;
     add_ctrl(s_hwnd_panel, L"STATIC",
-             L"【实体三键遥控】(↑短按互动/长按切窝 · ↓短按菜单/长按遗物 · ●短按/长按0.5s)",
+             L"【实体三键遥控】(↑↓双击快切蛛[Q/E] · 短按互动/菜单 · 长按切窝/遗物/手账)",
              SS_LEFT, 12, y, 444, 18, 0);
     y += 22;
     add_ctrl(s_hwnd_panel, L"BUTTON", L"▲ 上键短按 (↑/W)", BS_PUSHBUTTON, 12, y, 144, 28, IDC_BTN_UP);
     add_ctrl(s_hwnd_panel, L"BUTTON", L"▼ 下键短按 (↓/S)", BS_PUSHBUTTON, 162, y, 144, 28, IDC_BTN_DOWN);
     add_ctrl(s_hwnd_panel, L"BUTTON", L"● 确认短按", BS_PUSHBUTTON, 312, y, 144, 28, IDC_BTN_OK_CLICK);
     y += 32;
-    add_ctrl(s_hwnd_panel, L"BUTTON", L"⏫ 上键长按(三蛛)", BS_PUSHBUTTON, 12, y, 144, 26, IDC_BTN_UP_LONG);
+    add_ctrl(s_hwnd_panel, L"BUTTON", L"⏫ 上键长按(四蛛)", BS_PUSHBUTTON, 12, y, 144, 26, IDC_BTN_UP_LONG);
     add_ctrl(s_hwnd_panel, L"BUTTON", L"⏬ 下键长按(遗物)", BS_PUSHBUTTON, 162, y, 144, 26, IDC_BTN_DOWN_LONG);
     add_ctrl(s_hwnd_panel, L"BUTTON", L"◉ 确认长按(手账)", BS_PUSHBUTTON, 312, y, 144, 26, IDC_BTN_OK_LONG);
+    y += 30;
+    add_ctrl(s_hwnd_panel, L"BUTTON", L"▲▲ 上键双击 · 上一只蜘蛛 [Q]", BS_PUSHBUTTON, 12, y, 219, 26, IDC_BTN_UP_DBL);
+    add_ctrl(s_hwnd_panel, L"BUTTON", L"▼▼ 下键双击 · 下一只蜘蛛 [E]", BS_PUSHBUTTON, 237, y, 219, 26, IDC_BTN_DOWN_DBL);
 
     y += 36;
     add_ctrl(s_hwnd_panel, L"STATIC",
-             L"【切换外观形态】(一键切换幼蛛 / 三大成年品种以检查动作效果)",
+             L"【切换外观形态】(8套真3D模型：幼蛛 / 亚成体 / 三大成体 / 黑跳蛛)",
              SS_LEFT, 12, y, 444, 18, 0);
     y += 22;
-    add_ctrl(s_hwnd_panel, L"BUTTON", L"幼蛛 (0/3蜕)", BS_PUSHBUTTON, 12, y, 106, 26, IDC_FORM_SLING);
-    add_ctrl(s_hwnd_panel, L"BUTTON", L"安的列斯粉趾", BS_PUSHBUTTON, 124, y, 106, 26, IDC_FORM_PINKTOE);
-    add_ctrl(s_hwnd_panel, L"BUTTON", L"墨西哥红膝", BS_PUSHBUTTON, 236, y, 106, 26, IDC_FORM_REDKNEE);
-    add_ctrl(s_hwnd_panel, L"BUTTON", L"绿瓶蓝 (GBB)", BS_PUSHBUTTON, 348, y, 108, 26, IDC_FORM_GBB);
+    add_ctrl(s_hwnd_panel, L"BUTTON", L"幼蛛", BS_PUSHBUTTON, 12, y, 68, 26, IDC_FORM_SLING);
+    add_ctrl(s_hwnd_panel, L"BUTTON", L"亚成体", BS_PUSHBUTTON, 85, y, 70, 26, IDC_FORM_JUV);
+    add_ctrl(s_hwnd_panel, L"BUTTON", L"粉趾成体", BS_PUSHBUTTON, 160, y, 72, 26, IDC_FORM_PINKTOE);
+    add_ctrl(s_hwnd_panel, L"BUTTON", L"红膝成体", BS_PUSHBUTTON, 237, y, 72, 26, IDC_FORM_REDKNEE);
+    add_ctrl(s_hwnd_panel, L"BUTTON", L"绿瓶蓝", BS_PUSHBUTTON, 314, y, 68, 26, IDC_FORM_GBB);
+    add_ctrl(s_hwnd_panel, L"BUTTON", L"黑跳蛛", BS_PUSHBUTTON, 387, y, 69, 26, IDC_FORM_JUMPING);
 
     y += 34;
     add_ctrl(s_hwnd_panel, L"STATIC",
-             L"【全部蜘蛛动作预览】(共 19 项，点击立即在左侧主画面播放并过渡)",
+             L"【全部蜘蛛真3D动作预览】(共 21 项，含转身搓屁股/高举威慑/擦大眼)",
              SS_LEFT, 12, y, 444, 18, 0);
     y += 22;
 
-    static const struct { int id; const wchar_t *label; } k_acts[19] = {
+    static const struct { int id; const wchar_t *label; } k_acts[21] = {
         { IDC_ACT_IDLE,      L"栖息呼吸" },
-        { IDC_ACT_WALK,      L"漫步巡视" },
-        { IDC_ACT_GROOM,     L"触肢理毛" },
-        { IDC_ACT_SILK,      L"转圈铺丝" },
-        { IDC_ACT_SHY,       L"害羞缩爪" },
+        { IDC_ACT_WALK,      L"漫步/跳跃巡视" },
+        { IDC_ACT_GROOM,     L"理毛/求偶挥舞" },
+        { IDC_ACT_BUTT_RUB,  L"★转身搓屁股" },
+        { IDC_ACT_THREAT,    L"★高举威慑/擦眼" },
+        { IDC_ACT_SILK,      L"360°铺丝/扭屁股" },
+        { IDC_ACT_SHY,       L"害羞缩球" },
         { IDC_ACT_MIST,      L"喷雾轻颤" },
         { IDC_ACT_HUNT_0,    L"捕猎① 潜行扑咬" },
         { IDC_ACT_HUNT_1,    L"捕猎② 仰身威慑" },
         { IDC_ACT_HUNT_2,    L"捕猎③ 侧翼拦截" },
-        { IDC_ACT_EAT_0,     L"进食① 丝垫转圈" },
+        { IDC_ACT_EAT_0,     L"进食① 埋头大口啃" },
         { IDC_ACT_EAT_1,     L"进食② 垫高抱球" },
-        { IDC_ACT_EAT_2,     L"进食③ 摇摆裹丸" },
+        { IDC_ACT_EAT_2,     L"进食③ 快乐跺脚舞" },
         { IDC_ACT_MOLT_FULL, L"蜕皮·全流程连播" },
         { IDC_ACT_MOLT_PREP, L"蜕皮① 铺厚丝床" },
-        { IDC_ACT_MOLT_BACK, L"蜕皮② 翻肚蜕皮" },
+        { IDC_ACT_MOLT_BACK, L"蜕皮② 3D翻肚" },
         { IDC_ACT_MOLT_REV,  L"蜕皮③ 新旧揭晓" },
         { IDC_ACT_TR_DEPART, L"旅行·无包出发" },
         { IDC_ACT_TR_AWAY,   L"旅行·空窝留信" },
         { IDC_ACT_TR_RETURN, L"旅行·归来待拆" },
     };
-    for (int i = 0; i < 19; ++i) {
+    for (int i = 0; i < 21; ++i) {
         int col = i % 3;
         int row = i / 3;
         int bx = 12 + col * 150;
         int by = y + row * 30;
-        int bw = (i == 18) ? 444 : 144;
         add_ctrl(s_hwnd_panel, L"BUTTON", k_acts[i].label, BS_PUSHBUTTON,
-                 bx, by, bw, 26, k_acts[i].id);
+                 bx, by, 144, 26, k_acts[i].id);
     }
 
     y += 7 * 30 + 6;
@@ -1006,21 +1055,55 @@ static void poll_hold_key(bool pressed, DWORD now_ms, bool *active, bool *long_f
     }
 }
 
+static void poll_hold_or_dbl_key(bool pressed, DWORD now_ms, bool *active, bool *long_fired,
+                                 DWORD *down_ms, bool *pending_click, DWORD *release_ms,
+                                 ui_key_input_t click_k, ui_key_input_t dbl_k, ui_key_input_t long_k)
+{
+    if (*pending_click && !pressed && (now_ms - *release_ms >= 220u)) {
+        *pending_click = false;
+        sim_dispatch_key(click_k);
+    }
+    if (pressed && !(*active)) {
+        *active = true;
+        *long_fired = false;
+        *down_ms = now_ms;
+    } else if (pressed && *active) {
+        if (!(*long_fired) && (now_ms - *down_ms >= SIM_OK_LONG_MS)) {
+            *long_fired = true;
+            *pending_click = false;
+            sim_dispatch_key(long_k);
+        }
+    } else if (!pressed && *active) {
+        *active = false;
+        if (!(*long_fired)) {
+            if (*pending_click && (now_ms - *release_ms <= 260u)) {
+                *pending_click = false;
+                sim_dispatch_key(dbl_k);
+            } else {
+                *pending_click = true;
+                *release_ms = now_ms;
+            }
+        }
+    }
+}
+
 static void poll_keyboard_and_mouse(DWORD now_ms)
 {
-    static bool p_esc, p_back, p_rbtn;
+    static bool p_esc, p_back, p_rbtn, p_q, p_e;
     static bool p_num[9];
-    static bool up_active = false, up_long_fired = false;
-    static DWORD up_down_ms = 0;
-    static bool down_active = false, down_long_fired = false;
-    static DWORD down_down_ms = 0;
+    static bool up_active = false, up_long_fired = false, up_pending = false;
+    static DWORD up_down_ms = 0, up_rel_ms = 0;
+    static bool down_active = false, down_long_fired = false, down_pending = false;
+    static DWORD down_down_ms = 0, down_rel_ms = 0;
     static bool ok_active = false, ok_long_fired = false;
     static DWORD ok_down_ms = 0;
 
     HWND fg = GetForegroundWindow();
     if (fg != s_hwnd_lvgl && fg != s_hwnd_panel) {
         up_active = false;
+        up_pending = false;
         down_active = false;
+        down_pending = false;
         ok_active = false;
         return;
     }
@@ -1031,10 +1114,17 @@ static void poll_keyboard_and_mouse(DWORD now_ms)
     bool down_pressed = ((GetAsyncKeyState(VK_DOWN) & 0x8000) != 0) ||
                         ((GetAsyncKeyState(VK_RIGHT) & 0x8000) != 0) ||
                         ((GetAsyncKeyState('S') & 0x8000) != 0);
-    poll_hold_key(up_pressed, now_ms, &up_active, &up_long_fired, &up_down_ms,
-                  KEY_IN_UP_CLICK, KEY_IN_UP_LONG);
-    poll_hold_key(down_pressed, now_ms, &down_active, &down_long_fired, &down_down_ms,
-                  KEY_IN_DOWN_CLICK, KEY_IN_DOWN_LONG);
+    poll_hold_or_dbl_key(up_pressed, now_ms, &up_active, &up_long_fired, &up_down_ms,
+                         &up_pending, &up_rel_ms, KEY_IN_UP_CLICK, KEY_IN_UP_DOUBLE, KEY_IN_UP_LONG);
+    poll_hold_or_dbl_key(down_pressed, now_ms, &down_active, &down_long_fired, &down_down_ms,
+                         &down_pending, &down_rel_ms, KEY_IN_DOWN_CLICK, KEY_IN_DOWN_DOUBLE, KEY_IN_DOWN_LONG);
+
+    if (key_edge('Q', &p_q)) {
+        sim_dispatch_key(KEY_IN_UP_DOUBLE);
+    }
+    if (key_edge('E', &p_e)) {
+        sim_dispatch_key(KEY_IN_DOWN_DOUBLE);
+    }
 
     if (key_edge(VK_ESCAPE, &p_esc) || key_edge(VK_BACK, &p_back)) {
         sim_dispatch_key(KEY_IN_OK_LONG);
@@ -1155,7 +1245,7 @@ static void run_dump_screens(lv_display_t *disp, const char *dir)
     s_world.slots[1].molt_count = 3;
     s_world.slots[1].revealed = 1;
     s_world.slots[1].ornament_id = 14; /* pinecone */
-    s_world.owned_treasures_mask = 0x00FFFFFFu;
+    s_world.owned_treasures_mask = UINT64_C(0x0000FFFFFFFFFFFF);
     s_world.active_slot = 1;
     tarantula_anim_init(&s_anim, &s_world.slots[1]);
     pump_and_dump(disp, dir, "03_p2_redknee_burrow.bmp", 14);
@@ -1213,7 +1303,7 @@ static void run_dump_screens(lv_display_t *disp, const char *dir)
     tarantula_anim_init(&s_anim, &s_world.slots[2]);
     pump_and_dump(disp, dir, "08_p6_journal_status.bmp", 18);
 
-    /* 09: Dedicated 3-Spider Switch Panel (Pinktoe adult + Redknee 1/3 sling + Unhatched egg) */
+    /* 09: Dedicated 4-Spider Switch Panel (Pinktoe adult + Redknee 1/3 sling + Unhatched egg + Adult Black Jumping Spider) */
     s_world.slots[0].stage = STAGE_ADULT;
     s_world.slots[0].molt_count = 3;
     s_world.slots[0].revealed = 1;
@@ -1223,18 +1313,35 @@ static void run_dump_screens(lv_display_t *disp, const char *dir)
     s_world.slots[2].stage = STAGE_EGG;
     s_world.slots[2].molt_count = 0;
     s_world.slots[2].revealed = 0;
-    s_world.codex_ever_mask = (1u << SPIDER_SPECIES_PINKTOE);
-    s_world.active_slot = 0;
+    tarantula_hatch_slot(&s_world, 3);
+    s_world.codex_ever_mask = (1u << SPIDER_SPECIES_PINKTOE) | (1u << SPIDER_SPECIES_JUMPING);
+    s_world.active_slot = 3;
     s_ui.page = PAGE_SPIDER_SWITCH;
-    s_ui.codex_cursor = 0;
-    tarantula_anim_init(&s_anim, &s_world.slots[0]);
-    pump_and_dump(disp, dir, "09_p7_journal_codex.bmp", 12);
+    s_ui.codex_cursor = 3;
+    tarantula_anim_init(&s_anim, &s_world.slots[3]);
+    pump_and_dump(disp, dir, "09_p7_journal_codex.bmp", 14);
 
-    /* 10: Dedicated Relics Page (page 3 showing AI sheet-2 collectibles) */
+    /* 10: Dedicated Relics Page (page 5 showing new Pinktoe canopy biome relics 24..29 + 8 page dots) */
     s_ui.page = PAGE_RELICS;
-    s_ui.treasure_page = 2;
-    s_ui.treasure_cursor = 2;
+    s_ui.treasure_page = 4;
+    s_ui.treasure_cursor = 5;
     pump_and_dump(disp, dir, "10_p8_journal_treasures.bmp", 10);
+
+    /* 10b: Page 8 showing Jumping Spider fern biome relics 42..47 */
+    s_ui.treasure_page = 7;
+    s_ui.treasure_cursor = 5;
+    pump_and_dump(disp, dir, "10b_p8_treasures_p8.bmp", 8);
+
+    /* 11: Home Idle — Cute Black Velvet Jumping Spider on Dewy Fern Habitat + Option A bottom bar */
+    s_world.active_slot = 3;
+    s_world.slots[3].activity = ACT_IDLE;
+    s_ui.page = PAGE_HOME_IDLE;
+    tarantula_anim_init(&s_anim, &s_world.slots[3]);
+    pump_and_dump(disp, dir, "11_p2_jumping_fern.bmp", 14);
+
+    /* 12: Journal Status — Adult Black Velvet Jumping Spider (zero title overlap) */
+    s_ui.page = PAGE_JOURNAL_STATUS;
+    pump_and_dump(disp, dir, "12_p6_jumping_status.bmp", 14);
 }
 
 static void run_dump_weather(lv_display_t *disp, const char *dir)
@@ -1299,16 +1406,18 @@ static void run_dump_actions(lv_display_t *disp, const char *dir)
         uint8_t activity;
         uint32_t dur_ms;
         uint32_t target_ms;
-    } k_acts[6] = {
-        { "a01_idle.bmp",  ACT_IDLE,           0u,    600u  },
-        { "a02_walk.bmp",  ACT_INTERACT_WALK,  3200u, 800u  },
-        { "a03_groom.bmp", ACT_INTERACT_GROOM, 2800u, 1100u },
-        { "a04_silk.bmp",  ACT_INTERACT_SILK,  3200u, 1800u },
-        { "a05_shy.bmp",   ACT_INTERACT_SHY,   2600u, 1100u },
-        { "a06_mist.bmp",  ACT_MIST,           2200u, 1150u },
+    } k_acts[8] = {
+        { "a01_idle.bmp",     ACT_IDLE,              0u,    600u  },
+        { "a02_walk.bmp",     ACT_INTERACT_WALK,     3200u, 800u  },
+        { "a03_groom.bmp",    ACT_INTERACT_GROOM,    2800u, 1100u },
+        { "a04_silk.bmp",     ACT_INTERACT_SILK,     3200u, 1800u },
+        { "a05_shy.bmp",      ACT_INTERACT_SHY,      2600u, 1100u },
+        { "a06_mist.bmp",     ACT_MIST,              2200u, 1150u },
+        { "a07_butt_rub.bmp", ACT_INTERACT_BUTT_RUB, 3600u, 1800u },
+        { "a08_threat.bmp",   ACT_INTERACT_THREAT,   2800u, 1100u },
     };
 
-    for (int i = 0; i < 6; ++i) {
+    for (int i = 0; i < 8; ++i) {
         spider_slot_t *s = &s_world.slots[0];
         s->activity = k_acts[i].activity;
         s->activity_dur_ms = k_acts[i].dur_ms;
@@ -1317,6 +1426,39 @@ static void run_dump_actions(lv_display_t *disp, const char *dir)
         s_anim.blend_dur_ms = 0u;
         s_anim.total_ms = 1200u + (uint32_t)i * 400u;
         pump_and_dump(disp, dir, k_acts[i].file, 6);
+    }
+
+    /* Also dump 8 bespoke Black Velvet Jumping Spider 3D action poses */
+    tarantula_hatch_slot(&s_world, 3);
+    s_world.active_slot = 3;
+    s_ui.page = PAGE_HOME_IDLE;
+    tarantula_anim_init(&s_anim, &s_world.slots[3]);
+    static const struct {
+        const char *file;
+        uint8_t activity;
+        uint32_t dur_ms;
+        uint32_t target_ms;
+        uint32_t total_ms;
+    } k_jacts[8] = {
+        { "j01_idle_tilt.bmp", ACT_IDLE,              0u,    0u,    1800u },
+        { "j02_hop_air.bmp",   ACT_INTERACT_WALK,     3200u, 490u,  1200u },
+        { "j03_wave.bmp",      ACT_INTERACT_GROOM,    2800u, 900u,  1200u },
+        { "j04_wiggle.bmp",    ACT_INTERACT_SILK,     3200u, 520u,  1200u },
+        { "j05_shy_ball.bmp",  ACT_INTERACT_SHY,      2600u, 1100u, 1200u },
+        { "j06_pounce.bmp",    ACT_FEED_HUNT,         2600u, 2120u, 1200u },
+        { "j07_eye_wipe.bmp",  ACT_INTERACT_THREAT,   2800u, 1000u, 1200u },
+        { "j08_butt_rub.bmp",  ACT_INTERACT_BUTT_RUB, 3600u, 1800u, 1200u },
+    };
+    for (int i = 0; i < 8; ++i) {
+        spider_slot_t *s = &s_world.slots[3];
+        s->activity = k_jacts[i].activity;
+        s->activity_dur_ms = k_jacts[i].dur_ms;
+        s->activity_ms = (k_jacts[i].target_ms > 200u) ? (k_jacts[i].target_ms - 198u) : 0u;
+        s->feeder = FEEDER_CRICKET;
+        s_anim.last_activity = s->activity;
+        s_anim.blend_dur_ms = 0u;
+        s_anim.total_ms = k_jacts[i].total_ms;
+        pump_and_dump(disp, dir, k_jacts[i].file, 6);
     }
 }
 
@@ -1415,6 +1557,7 @@ int main(int argc, char **argv)
     uint32_t sec_accum_ms = 0;
     uint32_t panel_accum_ms = 0;
     uint32_t save_sec = 0;
+    uint8_t last_anim_slot = s_world.active_slot;
 
     for (;;) {
         MSG msg;
@@ -1434,6 +1577,13 @@ int main(int argc, char **argv)
         last_ms = now_ms;
 
         poll_keyboard_and_mouse(now_ms);
+
+        if (s_world.active_slot != last_anim_slot) {
+            uint32_t keep_ms = s_anim.total_ms;
+            tarantula_anim_init(&s_anim, &s_world.slots[s_world.active_slot]);
+            s_anim.total_ms = keep_ms;
+            last_anim_slot = s_world.active_slot;
+        }
 
         uint8_t prev_act = s_world.slots[s_world.active_slot].activity;
         tarantula_step_anim_ms(&s_world, dt_ms);
