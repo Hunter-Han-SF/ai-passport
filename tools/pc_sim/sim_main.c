@@ -85,6 +85,7 @@ static WAVEHDR s_wave_header[SIM_AUDIO_BUFFERS];
 static int16_t s_wave_samples[SIM_AUDIO_BUFFERS][GUN_MIX_CHUNK];
 static volatile LONG s_wave_inflight;
 static volatile LONG s_wave_written;
+static volatile LONG s_mute_output;         // 自检的软件静音：不碰设备 / 应用音量
 static volatile LONG s_audio_ready;
 static volatile LONG s_audio_quit;
 static HANDLE s_wave_done;
@@ -299,6 +300,10 @@ static void audio_fill(unsigned index) {
     EnterCriticalSection(&s_mixer_lock);
     gun_mixer_mix(&s_mixer, s_wave_samples[index], GUN_MIX_CHUNK);
     LeaveCriticalSection(&s_mixer_lock);
+    if (InterlockedCompareExchange(&s_mute_output, 0, 0)) {
+        memset(s_wave_samples[index], 0, sizeof(s_wave_samples[index]));
+        return;
+    }
     // 整机音量与固件给 codec 的百分比一致。
     for (int i = 0; i < GUN_MIX_CHUNK; i++) {
         s_wave_samples[index][i] =
@@ -553,7 +558,9 @@ static void selftest_live(void) {
     // 没有声卡的机器上音频是可选项：打不开就跳过音频相关的检查。
     for (int i = 0; i < 100 && !InterlockedCompareExchange(&s_audio_ready, 0, 0); i++) Sleep(10);
     const bool audio = InterlockedCompareExchange(&s_audio_ready, 0, 0) != 0;
-    if (audio) waveOutSetVolume(s_wave_out, 0);
+    // 软件静音，绝不调用 waveOutSetVolume：Windows 的音量合成器按应用记住音量级别，
+    // 之前把自检进程的音量置 0，同一个 exe 之后的正常启动也被跟着静音了。
+    InterlockedExchange(&s_mute_output, 1);
 
     const unsigned flushes_before = s_flush_count;
     // 从一把全新的枪开始，这一阶段的期望值不依赖第一阶段留下的状态。
