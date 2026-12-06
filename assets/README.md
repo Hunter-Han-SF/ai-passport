@@ -17,6 +17,12 @@ Store reusable font files and generated font sources in `fonts/`.
 - Check Flash and internal-RAM impact before adding a font; the ESP32-C3 has no PSRAM.
 - Do not commit fonts whose license does not permit redistribution.
 
+The Glock 17 simulator embeds two generated subsets.
+
+| File | Coverage and format | Use and source |
+| --- | --- | --- |
+| [`fonts/gun_font_14.c`](fonts/gun_font_14.c), [`fonts/gun_font_18.c`](fonts/gun_font_18.c) | LVGL `fmt_txt` bitmaps, 4 bpp, 14 px and 18 px, 120 code points each: ASCII `0x20`-`0x7E` plus the 25 non-ASCII characters shown by the status panel and the hint line | Simulator UI text in `main/gun_view.c`, compiled into the `main` component by `main/CMakeLists.txt`. Generated with `python tools/gen_gun_font.py` from Noto Sans SC, Regular weight (SIL Open Font License 1.1, © 2014-2021 Adobe). The code-point list is scanned from the string literals under `main/`, so re-run the generator whenever a display string changes. |
+
 ## Images
 
 Store reusable source images and generated display assets in `images/`.
@@ -27,6 +33,9 @@ Store reusable source images and generated display assets in `images/`.
 | [`images/readme-hardware-specs.png`](images/readme-hardware-specs.png) | 2172 × 724, PNG RGBA | Optional technical infographic retained as a reference asset; it is no longer used as the homepage hero. Generated for this repository with the built-in image generation tool on 2026-09-17; the six labels and values were checked against the documented hardware contract. |
 | [`images/logo-wordmark.png`](images/logo-wordmark.png) | 1648 × 336, PNG RGBA | Transparent black wordmark extracted from the repository's original `images/logo.png`; embedded in both project README files for light backgrounds. |
 | [`images/logo-wordmark-dark.png`](images/logo-wordmark-dark.png) | 1648 × 336, PNG RGBA | White version of the extracted wordmark, used by the README `<picture>` element when GitHub is in dark mode. |
+| [`images/gun/source/manifest.json`](images/gun/source/manifest.json) and the 25 PNGs beside it | 480 × 480, PNG RGBA | Layered software renders of the CC0 (public domain) Glock 17 model `glock_ct.glb` from Poly Pizza: the frame and the inner core at rest, the slide in 17 stroke positions and the magazine in 6 drop positions, plus the camera and anchor manifest. Copied unchanged from the reference simulator this application was ported from. |
+| [`images/gun/generated/`](images/gun/generated/) | PNG RGBA previews, up to 172 × 116 px | Review previews of the 34 RGB565A8 sprites that `python tools/gen_gun_assets.py` emits to `main/gun_assets_sprites.c` (348 KB, read from flash): the sources above resampled with Lanczos onto one common 218 px grid and cropped to their alpha bounding boxes, plus procedural muzzle-flash, casing and ammunition-round sprites. The firmware links the arrays directly and never reads these PNGs. |
+| [`images/gun/preview.png`](images/gun/preview.png) | 984 × 320, PNG RGB | UI preview embedded in both root README files: four off-device LVGL renders of the simulator (unchambered, firing, burst, locked back). It is not a photograph of the device. |
 
 - Use descriptive names and document dimensions, pixel format, conversion steps, and destination.
 - Prefer formats suitable for the 240 × 320 RGB565 display and account for Flash and internal RAM.
@@ -41,6 +50,8 @@ Store reusable music and sound-effect sources in `music/`.
 - Prefer 16 kHz, 16-bit mono PCM when it matches the current BSP audio path.
 - Check Flash and internal-RAM cost before embedding audio; stream or chunk long recordings.
 - Do not commit media without redistribution permission.
+
+The simulator's nine effects in `music/gun/` are synthesized PCM, not recordings: `shot`, `rack_back`, `rack_fwd`, `dry_fire`, `lockback`, `mag_release`, `mag_drop`, `mag_in` and `chamber`. The reference project's `tools/gensfx.py` produced them at 44.1 kHz with a fixed seed; `python tools/gen_gun_assets.py --import-sfx <reference>/assets/audio` resamples them to 16 kHz, 16-bit mono WAV (27.5 KB in total) and the same run embeds them as `int16` arrays in `main/gun_assets_sfx.c`.
 
 ## Battery profiles
 

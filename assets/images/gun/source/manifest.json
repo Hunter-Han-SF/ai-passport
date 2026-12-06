@@ -1,0 +1,76 @@
+{
+  "size": 480,
+  "slide_travel": 17,
+  "slide_max": 0.15,
+  "mag_steps": 6,
+  "mag_drop": [
+    0.13,
+    -0.378,
+    0.0
+  ],
+  "cam": {
+    "orbit": 198.0,
+    "pitch": 13.0,
+    "zoom": 1.12,
+    "light": "0.1,0.4,-1.0"
+  },
+  "frame_box": [
+    0.005,
+    -0.149,
+    0.002,
+    1.0
+  ],
+  "px_per_mm": 1.8663,
+  "anchor": {
+    "muzzle": [
+      447,
+      140
+    ],
+    "eject": [
+      193,
+      118
+    ],
+    "magOut": [
+      138,
+      354
+    ],
+    "bbox": [
+      74,
+      104,
+      450,
+      356
+    ],
+    "screen": [
+      480,
+      480
+    ]
+  },
+  "rgb565": true,
+  "files": [
+    "core.png",
+    "frame.png",
+    "slide_00.png",
+    "slide_01.png",
+    "slide_02.png",
+    "slide_03.png",
+    "slide_04.png",
+    "slide_05.png",
+    "slide_06.png",
+    "slide_07.png",
+    "slide_08.png",
+    "slide_09.png",
+    "slide_10.png",
+    "slide_11.png",
+    "slide_12.png",
+    "slide_13.png",
+    "slide_14.png",
+    "slide_15.png",
+    "slide_16.png",
+    "mag_00.png",
+    "mag_01.png",
+    "mag_02.png",
+    "mag_03.png",
+    "mag_04.png",
+    "mag_05.png"
+  ]
+}

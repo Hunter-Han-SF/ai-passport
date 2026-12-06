@@ -15,6 +15,12 @@
 - 添加字库前评估 Flash 与内部 RAM 影响；ESP32-C3 无 PSRAM。
 - 不提交许可不允许分发的字库。
 
+Glock 17 枪械模拟器内嵌两份生成的字库子集。
+
+| 文件 | 字符范围与格式 | 用途与来源 |
+| --- | --- | --- |
+| [`fonts/gun_font_14.c`](fonts/gun_font_14.c)、[`fonts/gun_font_18.c`](fonts/gun_font_18.c) | LVGL `fmt_txt` 点阵，4 bpp，14 px 与 18 px，各 120 个码位：ASCII `0x20`-`0x7E`，加上状态面板与底部提示实际显示的 25 个非 ASCII 字符 | 模拟器的界面文字（`main/gun_view.c`），由 `main/CMakeLists.txt` 编入 `main` 组件。用 `python tools/gen_gun_font.py` 从思源黑体 Noto Sans SC 的 Regular 字重生成（SIL Open Font License 1.1，© 2014-2021 Adobe）。码位清单扫描自 `main/` 下的字符串字面量，改动界面文案后需要重新运行生成脚本。 |
+
 ## 图片（images）
 
 可复用的源图与生成的显示资产放在 `images/`。
@@ -25,6 +31,9 @@
 | [`images/readme-hardware-specs.png`](images/readme-hardware-specs.png) | 2172 × 724，PNG RGBA | 保留为可选技术参考图，不再用于首页主视觉。于 2026-09-17 使用内置图像生成工具为本仓库生成；已根据文档中的硬件能力契约核对图中的六项标签与参数。 |
 | [`images/logo-wordmark.png`](images/logo-wordmark.png) | 1648 × 336，PNG RGBA | 从仓库原始 `images/logo.png` 中精确裁切并去除背景的黑色字标；用于中英文项目 README 的浅色主题。 |
 | [`images/logo-wordmark-dark.png`](images/logo-wordmark-dark.png) | 1648 × 336，PNG RGBA | 提取字标的白色版本；README 使用 `<picture>` 在 GitHub 深色主题下显示。 |
+| [`images/gun/source/manifest.json`](images/gun/source/manifest.json) 及同目录的 25 张 PNG | 480 × 480，PNG RGBA | CC0（公有领域）Glock 17 模型 `glock_ct.glb`（来自 Poly Pizza）的分层软件渲染：静止的底把与内腔、套筒 17 个行程位置、弹匣 6 个下落位置，以及相机与锚点清单。从本次移植所依据的参考模拟器原样复制。 |
+| [`images/gun/generated/`](images/gun/generated/) | PNG RGBA 预览图，最大 172 × 116 px | 供审阅的预览图，对应 `python tools/gen_gun_assets.py` 输出到 `main/gun_assets_sprites.c` 的 34 张 RGB565A8 精灵（348 KB，直接从 flash 读取）：上方源图经 Lanczos 重采样到统一的 218 px 网格并按 alpha 包围盒裁切，另加程序化生成的枪口焰、弹壳与子弹精灵。固件直接链接这些数组，不读取这里的 PNG。 |
+| [`images/gun/preview.png`](images/gun/preview.png) | 984 × 320，PNG RGB | 嵌入中英文根 README 的界面预览：模拟器的四张离板 LVGL 渲染图（未上膛、击发、三连发、空仓挂机），不是实机照片。 |
 
 - 使用描述性命名，并记录尺寸、像素格式、转换步骤与目标路径。
 - 优先采用适合 240 × 320 RGB565 显示的格式，并纳入 Flash 与内部 RAM 考量。
@@ -39,6 +48,8 @@
 - 与当前 BSP 音频路径匹配时优先采用 16 kHz、16 位单声道 PCM。
 - 嵌入音频前评估 Flash 与内部 RAM 成本；长录音应流式或分块。
 - 无再分发许可不提交媒体文件。
+
+模拟器在 `music/gun/` 下的 9 个音效是合成的 PCM，不是录音：`shot`、`rack_back`、`rack_fwd`、`dry_fire`、`lockback`、`mag_release`、`mag_drop`、`mag_in`、`chamber`。参考项目的 `tools/gensfx.py` 以固定种子在 44.1 kHz 下生成；`python tools/gen_gun_assets.py --import-sfx <参考项目>/assets/audio` 把它们重采样为 16 kHz、16 位单声道 WAV（合计 27.5 KB），并在同一次运行中以内嵌 `int16` 数组的形式写入 `main/gun_assets_sfx.c`。
 
 ## 电池参数（battery）
 
