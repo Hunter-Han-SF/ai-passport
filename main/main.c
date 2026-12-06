@@ -1,162 +1,233 @@
-// main/main.c —— FoloToy AI Passport BSP 驱动参考示例:初始化 + 菜单 + 按键分发。
+// main/main.c —— Glock 17 解压枪械模拟器：启动、按键分发、主循环与空闲省电。
 //
-// 按键语义(全局统一):
-//   上/下 短按   菜单中=移动选中项;演示页中=该页自定义
-//   确定  短按   菜单中=进入选中项;演示页中=该页自定义
-//   确定  长按   演示页中=返回菜单(由本文件统一拦截)
-#include "bsp_i2c.h"
-#include "bsp_display.h"
-#include "bsp_button.h"
+// 三键的动作都在"按下"沿触发，不等抬起：
+//   上键   拉枪栓：套筒后拉再复进。膛空时从弹匣推一发上膛；已上膛时退出一发实弹。
+//   下键   换弹匣：退匣、插入满弹匣；空仓挂机时自动释放套筒上膛。
+//   确认键 单击击发；双击是三连发 —— 第一下照常击发 1 发，第二下按下后紧接补 2 发。
+//          这样单击不必等双击判定窗口（本板按键上报本身就有 40ms 延迟）。
 #include "bsp_audio.h"
 #include "bsp_battery.h"
-#include "bsp_pins.h"      // 错误日志里要打印 BSP_LCD_* 引脚号
-#include "demo.h"
-#include "demo_navigation.h"
-#include "key_guard.h"
-#include "ui_pixel.h"
-#include "lvgl.h"
+#include "bsp_button.h"
+#include "bsp_display.h"
+#include "bsp_i2c.h"
+#include "bsp_pins.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_random.h"
 #include "esp_sleep.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
+#include "gun_audio.h"
+#include "gun_model.h"
+#include "gun_power.h"
+#include "gun_sfx.h"
+#include "gun_tap.h"
+#include "gun_view.h"
+#include "key_guard.h"
 
-static const char *TAG = "main";
+static const char *TAG = "gun";
 
-static const demo_entry_t DEMOS[] = {
-    { .name = "Display", .enter = demo_display_enter, .exit = demo_display_exit,
-      .key = demo_display_key },
-    { .name = "Button", .enter = demo_button_enter, .exit = demo_button_exit,
-      .key = demo_button_key },
-    { .name = "Audio", .enter = demo_audio_enter, .exit = demo_audio_exit,
-      .key = demo_audio_key, .start = demo_audio_start, .stop = demo_audio_stop },
-    { .name = "Battery", .enter = demo_battery_enter, .exit = demo_battery_exit,
-      .key = demo_battery_key },
-    { .name = "Wi-Fi", .enter = demo_wifi_enter, .exit = demo_wifi_exit,
-      .key = demo_wifi_key, .start = demo_wifi_start, .stop = demo_wifi_stop },
-    { .name = "BLE", .enter = demo_ble_enter, .exit = demo_ble_exit,
-      .key = demo_ble_key, .start = demo_ble_start, .stop = demo_ble_stop },
-    { .name = "Low Power", .enter = demo_low_power_enter, .exit = demo_low_power_exit,
-      .key = demo_low_power_key, .start = demo_low_power_start, .stop = demo_low_power_stop },
-};
-#define DEMO_COUNT (sizeof(DEMOS) / sizeof(DEMOS[0]))
-#define INPUT_QUEUE_DEPTH 8
+#define INPUT_QUEUE_DEPTH     12
+#define KEY_GUARD_MAX_US      (10LL * 1000 * 1000)
+#define APP_TICK_MS           20      // 动画期间的循环周期，与 LVGL 刷新周期一致
+#define APP_IDLE_TICK_MS      1000    // 静止时的循环周期：只需维护电量与休眠计时
+#define APP_TASK_STACK_BYTES  5120
+#define BATTERY_POLL_MS       5000
+#define BATTERY_INIT_DELAY_MS 800     // 先出画面，再去碰电量计（首次可能要等几秒）
+#define GUN_BACKLIGHT_PCT     100
 
 typedef struct {
     bsp_btn_t btn;
     bsp_btn_ev_t event;
 } input_event_t;
 
-// 各外设初始化结果:失败的项在菜单里标 [FAIL] 且不允许进入。
-static bool s_ok[DEMO_COUNT];
-
-static lv_obj_t *s_menu_scr;
-static lv_obj_t *s_cards[DEMO_COUNT];
-static lv_obj_t *s_rows[DEMO_COUNT];
-static lv_obj_t *s_mascot;
-static demo_navigation_t s_navigation;
+static gun_t s_gun;
+static gun_tap_tracker_t s_tap;
 static QueueHandle_t s_input_queue;
-static TaskHandle_t s_input_task;
+static TaskHandle_t s_app_task;
 static volatile bool s_input_ready;
+static key_guard_t s_key_guard;
 
-static void menu_refresh(void) {
-    for (size_t i = 0; i < DEMO_COUNT; i++) {
-        lv_label_set_text_fmt(s_rows[i], "%s%s",
-                              DEMOS[i].name,
-                              s_ok[i] ? "" : "  [FAIL]");
-        ui_pixel_set_selected(s_cards[i], i == s_navigation.selected, s_ok[i]);
-        lv_obj_set_style_text_color(s_rows[i],
-            s_ok[i] ? lv_color_hex(UI_INK) : lv_color_hex(0x7A2020), 0);
+static bool s_dimmed;              // 背光已调暗，下一下按键先恢复亮度
+static bool s_sleep_requested;     // 本次空闲已经请求过休眠
+static uint32_t s_idle_ms;
+static uint32_t s_battery_timer_ms;
+static int s_battery_pct = -1;     // -1 = 读数不可用
+static bool s_battery_ready;
+static bool s_view_dirty = true;   // 需要刷新界面
+
+// ---- 渲染耗时统计（只打日志，不参与逻辑）----
+// "流畅"要靠上板量出来：LVGL 每画完一帧留一个样本，主循环在每个动作结束后汇总到串口。
+// 样本环由 LVGL 任务写、应用任务读，写指针最后更新，读到它时样本已经就绪。
+#define RENDER_SAMPLES      96    // 最长的动作（换弹）约 40 帧
+#define RENDER_SLOW_MS      20u   // 超过一个动画周期的帧记作掉帧
+#define RENDER_SETTLE_MS    80u   // 动作结束后再等一会儿，把收尾那一帧也算进来
+
+static uint16_t s_render_ms[RENDER_SAMPLES];
+static volatile uint8_t s_render_head;
+static uint32_t s_render_start_us;
+static bool s_stats_open;          // 正在采集一个动作
+static uint8_t s_stats_from;
+static bool s_stats_pending;       // 动作已结束，等收尾帧画完再汇总
+static uint32_t s_stats_close_ms;
+
+static void on_display_event(lv_event_t *event) {
+    const lv_event_code_t code = lv_event_get_code(event);
+    if (code == LV_EVENT_RENDER_START) {
+        s_render_start_us = (uint32_t)esp_timer_get_time();
+    } else if (code == LV_EVENT_RENDER_READY) {
+        const uint32_t spent_ms = ((uint32_t)esp_timer_get_time() - s_render_start_us) / 1000u;
+        s_render_ms[s_render_head] = (uint16_t)(spent_ms > 999u ? 999u : spent_ms);
+        s_render_head = (uint8_t)((s_render_head + 1u) % RENDER_SAMPLES);
     }
 }
 
-static void menu_build(void) {
-    s_menu_scr = ui_pixel_screen_create("FoloToy");
-
-    for (size_t i = 0; i < DEMO_COUNT; i++) {
-        int x = 11 + (int)(i % 2) * 112;
-        int y = 52 + (int)(i / 2) * 47;
-        s_cards[i] = ui_pixel_panel_create(s_menu_scr, x, y, 102, 40, UI_PAPER);
-        s_rows[i] = lv_label_create(s_cards[i]);
-        lv_obj_set_style_text_font(s_rows[i], &lv_font_montserrat_14, 0);
-        lv_obj_set_style_text_align(s_rows[i], LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_center(s_rows[i]);
+static void stats_summarize(void) {
+    unsigned frames = 0, total_ms = 0, worst_ms = 0, slow = 0;
+    uint8_t index = s_stats_from;
+    while (index != s_render_head && frames < RENDER_SAMPLES) {
+        const uint16_t spent = s_render_ms[index];
+        index = (uint8_t)((index + 1u) % RENDER_SAMPLES);
+        frames++;
+        total_ms += spent;
+        if (spent > worst_ms) worst_ms = spent;
+        if (spent > RENDER_SLOW_MS) slow++;
     }
-
-    s_mascot = ui_pixel_mascot_create(s_menu_scr, 101, 242);
-
-    menu_refresh();
-    lv_screen_load(s_menu_scr);
+    if (frames == 0) {
+        ESP_LOGI(TAG, "本次动作没有触发重绘");
+        return;
+    }
+    ESP_LOGI(TAG, "动作渲染 %u 帧：最慢 %u ms，平均 %u ms，超过 %u ms 的 %u 帧",
+             frames, worst_ms, total_ms / frames, RENDER_SLOW_MS, slow);
 }
 
-static void enter_menu(void) {
-    menu_build();
-}
-
-static demo_nav_input_t navigation_input(bsp_btn_t btn, bsp_btn_ev_t event) {
-    if (event == BSP_BTN_LONG && btn == BSP_BTN_OK) return DEMO_NAV_INPUT_OK_LONG;
-    if (event != BSP_BTN_CLICK) return DEMO_NAV_INPUT_OTHER;
-    if (btn == BSP_BTN_UP) return DEMO_NAV_INPUT_UP_CLICK;
-    if (btn == BSP_BTN_DOWN) return DEMO_NAV_INPUT_DOWN_CLICK;
-    if (btn == BSP_BTN_OK) return DEMO_NAV_INPUT_OK_CLICK;
-    return DEMO_NAV_INPUT_OTHER;
-}
-
-static void process_input(const input_event_t *input) {
-    demo_nav_input_t nav_input = navigation_input(input->btn, input->event);
-
-    if (s_navigation.active >= 0) {
-        demo_nav_result_t result = demo_navigation_handle(&s_navigation, nav_input, true);
-        const demo_entry_t *demo = &DEMOS[result.index];
-        if (result.action == DEMO_NAV_ACTION_EXIT) {
-            esp_err_t e = demo->stop ? demo->stop() : ESP_OK;
-            if (e != ESP_OK) {
-                ESP_LOGE(TAG, "%s 页面停止失败: %s", demo->name, esp_err_to_name(e));
-                return;
-            }
-            if (!bsp_lvgl_lock(500)) return;
-            demo->exit();
-            demo_navigation_complete_exit(&s_navigation);
-            enter_menu();
-            bsp_lvgl_unlock();
-        } else if (result.action == DEMO_NAV_ACTION_FORWARD) {
-            demo->key(input->btn, input->event);
+// 动作进行期间持续采集；动作一结束就开始下一个动作的采集区间。
+static void stats_track(bool acting, uint32_t now) {
+    if (acting) {
+        if (!s_stats_open) {
+            s_stats_open = true;
+            s_stats_pending = false;
+            s_stats_from = s_render_head;
         }
         return;
     }
-
-    if (nav_input == DEMO_NAV_INPUT_OTHER || nav_input == DEMO_NAV_INPUT_OK_LONG) return;
-    if (!bsp_lvgl_lock(500)) return;
-    demo_nav_result_t result = demo_navigation_handle(
-        &s_navigation, nav_input, s_ok[s_navigation.selected]);
-    if (result.action == DEMO_NAV_ACTION_REFRESH) {
-        menu_refresh();
-        ui_pixel_mascot_jump(s_mascot);
-    } else if (result.action == DEMO_NAV_ACTION_ENTER) {
-        const demo_entry_t *demo = &DEMOS[result.index];
-        ui_pixel_mascot_jump(s_mascot);
-        lv_obj_delete(s_menu_scr);
-        s_menu_scr = NULL;
-        s_mascot = NULL;
-        demo->enter();
-        bsp_lvgl_unlock();
-
-        esp_err_t e = demo->start ? demo->start() : ESP_OK;
-        if (e != ESP_OK) {
-            ESP_LOGE(TAG, "%s 页面启动失败: %s", demo->name, esp_err_to_name(e));
-        }
-        return;
+    if (s_stats_open) {
+        s_stats_open = false;
+        s_stats_pending = true;
+        s_stats_close_ms = now + RENDER_SETTLE_MS;
     }
-    bsp_lvgl_unlock();
+    if (s_stats_pending && (int32_t)(now - s_stats_close_ms) >= 0) {
+        s_stats_pending = false;
+        stats_summarize();
+    }
 }
 
-static void input_task(void *arg) {
+static uint32_t now_ms(void) {
+    return (uint32_t)(esp_timer_get_time() / 1000LL);
+}
+
+static void note_input(void) {
+    s_idle_ms = 0;
+    s_sleep_requested = false;
+    if (s_dimmed && !gun_power_sleeping()) {
+        s_dimmed = false;
+        bsp_display_backlight(GUN_BACKLIGHT_PCT);
+    }
+}
+
+static void handle_input(const input_event_t *input) {
+    if (input->event != BSP_BTN_PRESS) return;
+
+    gun_key_t key;
+    switch (input->btn) {
+    case BSP_BTN_UP:   key = GUN_KEY_UP; break;
+    case BSP_BTN_DOWN: key = GUN_KEY_DOWN; break;
+    case BSP_BTN_OK:   key = GUN_KEY_OK; break;
+    default: return;
+    }
+    // 手势识别和"哪个键做什么"都在 gun_handle_press() 里，与 PC 模拟器共用一份。
+    (void)gun_handle_press(&s_gun, &s_tap, key, now_ms());
+}
+
+static void poll_battery(uint32_t dt_ms) {
+    if (gun_power_sleeping()) return;
+    s_battery_timer_ms += dt_ms;
+    if (!s_battery_ready) {
+        // 电量计是软依赖：芯片不应答时界面隐藏电量区，其余功能照常。
+        if (s_battery_timer_ms < BATTERY_INIT_DELAY_MS) return;
+        s_battery_timer_ms = 0;
+        s_battery_ready = bsp_battery_init() == ESP_OK;
+        if (!s_battery_ready) ESP_LOGW(TAG, "电量计不可用，界面不显示电量");
+        return;
+    }
+    if (s_battery_timer_ms < BATTERY_POLL_MS) return;
+    s_battery_timer_ms = 0;
+    const int soc = bsp_battery_soc();
+    if (soc != s_battery_pct) {
+        s_battery_pct = soc;
+        s_view_dirty = true;
+    }
+}
+
+static void app_task(void *arg) {
     (void)arg;
     input_event_t input;
+    uint32_t last_ms = now_ms();
+
     for (;;) {
-        if (xQueueReceive(s_input_queue, &input, portMAX_DELAY) == pdTRUE) {
-            process_input(&input);
+        const bool animating = gun_animating(&s_gun) && !gun_power_sleeping();
+        const TickType_t timeout = pdMS_TO_TICKS(animating ? APP_TICK_MS : APP_IDLE_TICK_MS);
+        bool got_input = xQueueReceive(s_input_queue, &input, timeout) == pdTRUE;
+        const uint32_t now = now_ms();
+        const uint32_t real_dt = now - last_ms;
+        last_ms = now;
+
+        // 一次把队列里积压的按键都处理掉，连击时不会一帧只响应一下。
+        bool had_input = false;
+        while (got_input) {
+            note_input();
+            handle_input(&input);
+            had_input = true;
+            got_input = xQueueReceive(s_input_queue, &input, 0) == pdTRUE;
+        }
+
+        // 模型时间只在画面变化时流逝，规则（含"按键那一轮只推进 1ms"）在
+        // gun_step_ms 里，有主机测试盯着：空闲等待不能算进动作的第一帧。
+        const bool was_animating = gun_animating(&s_gun);
+        s_view_dirty = s_view_dirty || had_input || was_animating;
+        const uint16_t dt = gun_step_ms(&s_gun, had_input, real_dt);
+
+        gun_advance(&s_gun, dt);
+        for (gun_event_t event; (event = gun_next_event(&s_gun)) != GUN_EV_NONE;) {
+            const gun_sfx_id_t sfx = gun_sfx_for_event(event);
+            if (sfx != GUN_SFX_COUNT) gun_audio_play(sfx);
+        }
+
+        if (gun_animating(&s_gun)) s_idle_ms = 0;
+        else s_idle_ms += real_dt;
+
+        stats_track(s_gun.phase != GUN_PHASE_IDLE, now);
+
+        if (!gun_power_sleeping()) {
+            if (!s_dimmed && s_idle_ms >= GUN_DIM_MS) {
+                s_dimmed = true;
+                bsp_display_backlight(GUN_DIM_BACKLIGHT_PCT);
+            }
+            if (s_idle_ms >= GUN_SLEEP_MS && !s_sleep_requested) {
+                s_sleep_requested = true;
+                gun_power_request_sleep();
+            }
+            poll_battery(real_dt);
+        }
+
+        // 只有真的有变化才进 LVGL：静止时这里一次都不进来，LVGL 任务空转。
+        if (s_view_dirty && !gun_power_sleeping() && bsp_lvgl_lock(250)) {
+            gun_view_update(&s_gun, s_battery_pct);
+            s_view_dirty = false;
+            bsp_lvgl_unlock();
         }
     }
 }
@@ -164,7 +235,7 @@ static void input_task(void *arg) {
 static esp_err_t input_dispatch_init(void) {
     s_input_queue = xQueueCreate(INPUT_QUEUE_DEPTH, sizeof(input_event_t));
     if (!s_input_queue) return ESP_ERR_NO_MEM;
-    if (xTaskCreate(input_task, "demo_input", 4096, NULL, 5, &s_input_task) != pdPASS) {
+    if (xTaskCreate(app_task, "gun_app", APP_TASK_STACK_BYTES, NULL, 5, &s_app_task) != pdPASS) {
         vQueueDelete(s_input_queue);
         s_input_queue = NULL;
         return ESP_ERR_NO_MEM;
@@ -172,38 +243,13 @@ static esp_err_t input_dispatch_init(void) {
     return ESP_OK;
 }
 
-static void input_dispatch_deinit(void) {
-    s_input_ready = false;
-    if (s_input_task) {
-        vTaskDelete(s_input_task);
-        s_input_task = NULL;
-    }
-    if (s_input_queue) {
-        vQueueDelete(s_input_queue);
-        s_input_queue = NULL;
-    }
-}
-
-// Waking from deep sleep by key reboots the chip while that key is still held: the
-// button component starts a few hundred milliseconds later, registers a press that
-// is already down, and grades it a long press once it has been down for its
-// threshold (500 ms here), so an unintended action fires almost immediately. Drop
-// key actions until that press comes up; the deadline is only a safety net so a
-// stuck key cannot leave the pad dead. The state machine lives in key_guard.h so it
-// can be unit-tested without the rest of the demo.
-#define KEY_GUARD_MAX_US (10LL * 1000 * 1000)
-static key_guard_t s_key_guard;
-
 // button callbacks run on the shared esp_timer task; enqueue only and return immediately.
 static void on_key(bsp_btn_t btn, bsp_btn_ev_t ev, void *user) {
     (void)user;
-    // Consume the guard before the readiness check: a release can arrive after the
-    // post-init voltage sample but before input dispatch is ready, and dropping it
-    // here would leave the guard armed to swallow the next real press.
+    // 按键唤醒时那颗键在整个启动期间还按着：先挡住它的动作，直到松手（见 key_guard.h）。
+    // 守卫要在就绪检查之前消费：一次抬起可能恰好在输入分发就绪之前到达，丢掉它守卫会一直拦下去。
     const bool was_armed = s_key_guard.armed;
     if (key_guard_consume(&s_key_guard, ev == BSP_BTN_RELEASE, esp_timer_get_time())) {
-        // The release and the deadline both arrive on this task; log the disarm
-        // transition once it happens.
         if (was_armed && !s_key_guard.armed) {
             ESP_LOGI(TAG, "唤醒键已松手,按键恢复响应");
         }
@@ -215,13 +261,8 @@ static void on_key(bsp_btn_t btn, bsp_btn_ev_t ev, void *user) {
 }
 
 void app_main(void) {
-    ESP_LOGI(TAG, "FoloToy AI Passport BSP demo 启动");
-    const uint32_t wake_causes = esp_sleep_get_wakeup_causes();
-    if (wake_causes & ~(1u << ESP_SLEEP_WAKEUP_UNDEFINED)) {
-        ESP_LOGI(TAG, "休眠唤醒原因位图: 0x%02x", (unsigned)wake_causes);
-    }
-    // 按键唤醒时,那颗键在整个启动期间还按着。先挡住它的动作(见 on_key)。
-    if (wake_causes & (1u << ESP_SLEEP_WAKEUP_GPIO)) {
+    ESP_LOGI(TAG, "Glock 17 解压枪械模拟器 启动");
+    if (esp_sleep_get_wakeup_causes() & (1u << ESP_SLEEP_WAKEUP_GPIO)) {
         key_guard_arm(&s_key_guard, esp_timer_get_time(), KEY_GUARD_MAX_US);
         ESP_LOGI(TAG, "按键唤醒:先屏蔽按键动作,直到那颗键松手");
     }
@@ -229,51 +270,43 @@ void app_main(void) {
     bsp_i2c_init();
     bsp_i2c_scan();
 
-    // 屏幕是本 demo 的 UI 载体,失败就没有菜单可言 —— 打清楚日志后退出,
-    // 不做"串口菜单"降级(那会让本文件复杂一倍,违背参考示例的初衷)。
+    // 屏幕是这个应用的全部，失败就没有可降级的界面。
     if (bsp_display_init() != ESP_OK || !bsp_lvgl_init()) {
-        ESP_LOGE(TAG, "显示/LVGL 初始化失败,demo 无法继续。"
-                      "检查 SPI 接线(MOSI=%d SCLK=%d CS=%d DC=%d BL=%d)",
+        ESP_LOGE(TAG, "显示/LVGL 初始化失败。检查 SPI 接线(MOSI=%d SCLK=%d CS=%d DC=%d BL=%d)",
                  BSP_LCD_MOSI, BSP_LCD_SCLK, BSP_LCD_CS, BSP_LCD_DC, BSP_LCD_BL);
         return;
     }
-    bsp_display_backlight(100);
+    bsp_display_backlight(GUN_BACKLIGHT_PCT);
 
-    demo_navigation_init(&s_navigation, DEMO_COUNT);
-
-    // 其余外设单项失败不阻塞:菜单里标 [FAIL],其他项照常可测。
-    s_ok[0] = true;                                   // Display 已确认可用
-    esp_err_t input_err = input_dispatch_init();
-    esp_err_t button_err = input_err == ESP_OK
-                         ? bsp_button_init(on_key, NULL)
-                         : ESP_ERR_INVALID_STATE;
-    s_ok[1] = input_err == ESP_OK && button_err == ESP_OK;
-    if (input_err != ESP_OK) {
-        ESP_LOGE(TAG, "按键事件任务创建失败: %s", esp_err_to_name(input_err));
-    } else if (button_err != ESP_OK) {
-        ESP_LOGE(TAG, "按键初始化失败: %s", esp_err_to_name(button_err));
-        input_dispatch_deinit();
-    } else if (s_key_guard.armed) {
-        // 若唤醒键在按键驱动启动前就已松手,组件不会产生 release 事件,守卫会一直
-        // 拦到兜底。初始化完成后按真实电压同步一次:已松手立即撤防。
-        const bool released = bsp_button_read_mv() >= BSP_BTN_MV_RELEASED_MIN;
-        key_guard_sync_released(&s_key_guard, released);
-        if (!s_key_guard.armed) {
-            ESP_LOGI(TAG, "唤醒键在按键驱动启动前已松手,提前撤防");
-        }
-    }
-    s_ok[2] = (bsp_audio_init() == ESP_OK);
-    s_ok[3] = (bsp_battery_init() == ESP_OK);
-    s_ok[4] = true;                                    // 页面内按需初始化并显示错误
-    s_ok[5] = true;
-    s_ok[6] = true;
+    gun_init(&s_gun, esp_random());
+    if (gun_audio_start() != ESP_OK) ESP_LOGW(TAG, "音频不可用，静音运行");
+    if (gun_power_start() != ESP_OK) ESP_LOGW(TAG, "自动休眠不可用");
 
     if (bsp_lvgl_lock(1000)) {
-        enter_menu();
+        lv_display_add_event_cb(lv_display_get_default(), on_display_event,
+                                LV_EVENT_RENDER_START | LV_EVENT_RENDER_READY, NULL);
+        gun_view_create();
+        gun_view_update(&s_gun, s_battery_pct);
         bsp_lvgl_unlock();
-        s_input_ready = true;
+    } else {
+        ESP_LOGE(TAG, "LVGL 加锁失败，无法创建界面");
+        return;
     }
+    s_view_dirty = false;
 
-    ESP_LOGI(TAG, "就绪:Display=%d Button=%d Audio=%d Battery=%d",
-             s_ok[0], s_ok[1], s_ok[2], s_ok[3]);
+    const esp_err_t input_err = input_dispatch_init();
+    const esp_err_t button_err = input_err == ESP_OK ? bsp_button_init(on_key, NULL) : ESP_ERR_INVALID_STATE;
+    if (input_err != ESP_OK || button_err != ESP_OK) {
+        ESP_LOGE(TAG, "按键初始化失败(input=%s button=%s)",
+                 esp_err_to_name(input_err), esp_err_to_name(button_err));
+    } else if (s_key_guard.armed) {
+        // 唤醒键在按键驱动启动前就已松手时组件不会产生 release 事件，按真实电压同步一次。
+        key_guard_sync_released(&s_key_guard, bsp_button_read_mv() >= BSP_BTN_MV_RELEASED_MIN);
+        if (!s_key_guard.armed) ESP_LOGI(TAG, "唤醒键在按键驱动启动前已松手,提前撤防");
+    }
+    s_input_ready = input_err == ESP_OK && button_err == ESP_OK;
+
+    ESP_LOGI(TAG, "就绪:Button=%d heap=%lu largest=%lu", s_input_ready,
+             (unsigned long)esp_get_free_heap_size(),
+             (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
 }
